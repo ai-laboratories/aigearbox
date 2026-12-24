@@ -308,6 +308,7 @@ static void mosaic_home_of(server_t *SV, char out[256]) {
 }
 
 static _Thread_local int of_the_test;
+static _Thread_local long *test_rid_out;
 
 static int enter(srv_t *S, char *why, size_t why_len) {
     pthread_mutex_lock(&S->mu);
@@ -1515,6 +1516,7 @@ static void run(srv_t *S, const prompt_t *pp, int n_predict, const ag_sampling *
         res->t_first = res->t_end = now_ns();
         return;
     }
+    if (test_rid_out) *test_rid_out = rid;
     live_t lv = {.S = S, .rid = rid, .t0 = res->t0, .n_prompt = pp->n_ids};
     live_add(&lv);
     int gone = 0;
@@ -6039,10 +6041,37 @@ static pthread_mutex_t test_mu = PTHREAD_MUTEX_INITIALIZER;
 typedef struct {
     srv_t *S;
     int slot, n_ids, failed, written;
+    int read_at_limit;
     double read_s, write_wps;
     pthread_barrier_t *all_read;
     char why[512];
 } test_one_t;
+
+typedef struct {
+    srv_t *S;
+    long rid;
+    int done, read_at;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+} read_watch_t;
+
+static void *read_watch(void *ud) {
+    read_watch_t *w = ud;
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += (time_t)TEST_READ_SECONDS;
+    pthread_mutex_lock(&w->mu);
+    int over = 0;
+    while (!w->done && !over) over = pthread_cond_timedwait(&w->cv, &w->mu, &until) != 0 && !w->done;
+    pthread_mutex_unlock(&w->mu);
+    if (!over || w->rid < 0) return NULL;
+    int done = 0, total = 0;
+    if (ag_supervisor_read_so_far(w->S->sv, w->rid, &done, &total) == 0 && done > 0 && done < total) {
+        w->read_at = done;
+        ag_supervisor_cancel(w->S->sv, w->rid);
+    }
+    return NULL;
+}
 
 static int emit_none(int kind, const char *s, size_t n, void *ud) {
     (void)kind, (void)s, (void)n, (void)ud;
@@ -6097,7 +6126,34 @@ static void *test_one_main(void *ud) {
         char cw[256];
         chatp_open(S, a, NULL, &pp, 0, 1, 0, NULL, &cp, cw, sizeof(cw));
         result_t rs;
+        read_watch_t w = {.S = S, .rid = -1};
+        pthread_t wt;
+        int watching = 0;
+        if (!phase) {
+            pthread_mutex_init(&w.mu, NULL);
+            pthread_cond_init(&w.cv, NULL);
+            test_rid_out = &w.rid;
+            watching = pthread_create(&wt, NULL, read_watch, &w) == 0;
+        }
         run(S, &pp, phase ? TEST_WRITE : 1, &sp, &cp, emit_none, NULL, &rs);
+        if (!phase) {
+            test_rid_out = NULL;
+            pthread_mutex_lock(&w.mu);
+            w.done = 1;
+            pthread_cond_signal(&w.cv);
+            pthread_mutex_unlock(&w.mu);
+            if (watching) pthread_join(wt, NULL);
+            pthread_mutex_destroy(&w.mu);
+            pthread_cond_destroy(&w.cv);
+        }
+        if (!phase && w.read_at > 0) {
+            t->read_at_limit = w.read_at;
+            t->read_s = (double)(now_ns() - rs.t0) / 1e9;
+            chatp_close(&cp);
+            free(rs.out_ids);
+            if (t->all_read) pthread_barrier_wait(t->all_read);
+            break;
+        }
         if (rs.ended_by == AG_SUP_FAILED && !t->failed) {
             t->failed = 1;
             snprintf(t->why, sizeof(t->why), "%s", rs.words[0] ? rs.words : "it failed");
@@ -6120,6 +6176,7 @@ static void *test_one_main(void *ud) {
 
 typedef struct {
     int ctx, slots, passed, placed;
+    int read_at_limit;
     double read_s, write_wps;
     size_t card_peak, card_total;
     char why[600];
@@ -6151,6 +6208,7 @@ static void test_round(srv_t *S, round_t *rd) {
         pthread_join(th[i], NULL);
         if (ts[i].failed) { if (!failed) snprintf(rd->why, sizeof(rd->why), "a conversation failed: %s", ts[i].why); failed++; continue; }
         if (ts[i].read_s > rd->read_s) rd->read_s = ts[i].read_s;
+        if (ts[i].read_at_limit > rd->read_at_limit) rd->read_at_limit = ts[i].read_at_limit;
         if (ts[i].write_wps < rd->write_wps) rd->write_wps = ts[i].write_wps;
     }
     if (rd->write_wps > 1e8) rd->write_wps = 0;
@@ -6165,6 +6223,9 @@ static void test_round(srv_t *S, round_t *rd) {
     if (sm.total && sm.peak > limit)
         snprintf(rd->why, sizeof(rd->why), "it held %.1f GB of the graphics card at the most, %.1f GB over what may be used (a twentieth of the card "
                  "kept free)", sm.peak / 1e9, (sm.peak - limit) / 1e9);
+    else if (rd->read_at_limit > 0)
+        snprintf(rd->why, sizeof(rd->why), "it had read %d of its %d tokens at three minutes, its reading stopped there", rd->read_at_limit,
+                 ctx - TEST_WRITE - 8);
     else if (rd->read_s > TEST_READ_SECONDS)
         snprintf(rd->why, sizeof(rd->why), "reading a whole conversation took %.0f s, %.0f s over the three minutes", rd->read_s, rd->read_s - TEST_READ_SECONDS);
     else if (rd->write_wps < TEST_WRITE_WPS)
@@ -6173,6 +6234,11 @@ static void test_round(srv_t *S, round_t *rd) {
 }
 
 static int test_step_down(const round_t *rd) {
+    if (rd->placed && rd->read_at_limit > 0) {
+        int next = ((int)(rd->read_at_limit * 0.95) + TEST_WRITE + 8) / 4096 * 4096;
+        if (next >= rd->ctx) next = rd->ctx - 4096;
+        return next;
+    }
     double f = 0.75;
     if (rd->placed && !rd->passed && rd->read_s > TEST_READ_SECONDS) f = TEST_READ_SECONDS / rd->read_s * 0.9;
     if (f > 0.9) f = 0.9;
@@ -6428,7 +6494,8 @@ static void test_pass(server_t *SV, srv_t *S, const char *model, asked_t q, int 
         const int own_ctx = ag_offer_ctx(ttl);
         if (q.set_ctx && own_ctx > 0 && q.w.n_ctx > own_ctx) q.w.n_ctx = own_ctx;
         double sv2;
-        if (q.set_ctx && num_of(jv_get(safe, "context_size"), &sv2) && sv2 > 0 && 2 * (int)sv2 < q.w.n_ctx) q.w.n_ctx = 2 * (int)sv2;
+        if (q.set_ctx && num_of(jv_get(safe, "context_size"), &sv2) && sv2 > 0 && (int)(1.1 * sv2) / 4096 * 4096 < q.w.n_ctx)
+            q.w.n_ctx = (int)(1.1 * sv2) / 4096 * 4096;
         const jv *sp = jv_get(safe, "placement");
         if (!q.set_place && is_str(sp)) q.w.placement = str_is(sp, "card") ? AG_PLACE_CARD : AG_PLACE_CARD_MEMORY, q.set_place = 1;
         if (!q.set_slots) q.w.n_slots = 1, q.set_slots = 1;
@@ -6459,6 +6526,7 @@ static void test_pass(server_t *SV, srv_t *S, const char *model, asked_t q, int 
         last = rd;
         if (rd.passed) { passed = 1; break; }
         fail_ctx = rd.ctx, fail_read = rd.read_s;
+        if (rd.read_at_limit > 0) fail_ctx = rd.read_at_limit + TEST_WRITE + 8, fail_read = TEST_READ_SECONDS;
         if (pst == 0) test_unload(S);
         const int next = test_step_down(&rd);
         if (next < 4096) break;

@@ -97,24 +97,36 @@ static int place_check(ag_model *m, ag_placement p, int ctx, ag_place *pl, char 
     return place_check_n(m, p, ctx, 1, pl, why, why_len);
 }
 
+static double g_visit_secs;
+
 static void bytes_per_word(const ag_model *m, int layers_in_memory, double *card, double *memory) {
     *card = *memory = 0;
+    g_visit_secs = 0;
     const double share = m->hp.n_expert > 0 ? (double)m->hp.n_expert_used / (double)m->hp.n_expert : 1.0;
+    int *visits = NULL, n_phys = 0;
+    if (!strcmp(m->arch, "dory2") && m->layers) {
+        for (int il = 0; il < m->hp.n_layer; il++)
+            if (m->layers[il].phys + 1 > n_phys) n_phys = m->layers[il].phys + 1;
+        visits = calloc((size_t)(n_phys > 0 ? n_phys : 1), sizeof(int));
+        for (int il = 0; visits && il < m->hp.n_layer; il++) visits[m->layers[il].phys]++;
+        g_visit_secs = (m->hp.n_layer - n_phys) * 0.000133;
+    }
     for (struct ggml_tensor *t = ggml_get_first_tensor(m->meta); t; t = ggml_get_next_tensor(m->meta, t)) {
         const char *name = t->name;
         if (t == m->ple_table || !strcmp(name, "token_embd.weight")) continue;
-        const double b = (double)ggml_nbytes(t);
         int layer = -1;
         sscanf(name, "blk.%d.", &layer);
+        const double b = (double)ggml_nbytes(t) * (visits && layer >= 0 && layer < n_phys ? visits[layer] : 1);
         if (layer >= m->hp.n_layer) continue;
         if (!strstr(name, "_exps")) *card += b;
         else if (layer >= 0 && layer < layers_in_memory) *memory += b * share;
         else *card += b * share;
     }
+    free(visits);
 }
 
 static double words_per_second(double card_bytes, double memory_bytes, double card_bw, double mem_bw) {
-    const double secs = 0.002 + (card_bw > 0 ? card_bytes / (card_bw * 0.95) : 0) + (mem_bw > 0 ? memory_bytes / (mem_bw * 0.65) : 0);
+    const double secs = 0.002 + g_visit_secs + (card_bw > 0 ? card_bytes / (card_bw * 0.95) : 0) + (mem_bw > 0 ? memory_bytes / (mem_bw * 0.65) : 0);
     return 1.0 / secs;
 }
 

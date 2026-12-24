@@ -284,6 +284,10 @@ NVIDIA Dory2.0 4B (Q4_K_M, 65,536 tokens read whole, then 128 written), by loops
 Dory2.0 is verified against llama.cpp pull request #32766 (the commit NVIDIA's model card pins) on NVIDIA's BF16 weights: token for
 token at 1, 2 and 4 loops. Its Q4_K_M and Q8_0 are made by `aigearbox quantize`, byte for byte the files `llama-quantize` writes.
 
+A model's context window is worked out, then tested: the largest the GPU holds beside the model (the KV cache's bytes per token in
+the room left), at most a tenth over the window estimated to be read whole in three minutes; a read that passes three minutes is
+stopped there and the next window is the tokens it read, so the fit test takes two rounds at most.
+
 With MTP: Qwen 4 35B-A3B 48 to 57 tok/s on JSON and code, SenseNova-Loop 9B 55.7 tok/s with three drafts. Context windows found by
 the fit test: Qwen 4 35B-A3B 65,536 (read whole in 65 s), Qwen3.5 9B 102,400 (read whole in 32 s), Llama 3.2 1B 131,072
 (read whole in 69 s, 61 tok/s at its end).

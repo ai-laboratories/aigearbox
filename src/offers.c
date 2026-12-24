@@ -37,6 +37,7 @@ const ag_offer AG_OFFERS[] = {
     {"Qwen3.5 9B", " main internal vision ", 0, {{"hf", "hf.co/unsloth/Qwen3.5-9B-GGUF:Q4_K_M"}, {"ollama", "qwen3.5:9b"}}},
     {"Gemma 4 12B", " main internal ", 0, {{"hf", "hf.co/unsloth/gemma-4-12b-it-GGUF:Q4_K_M"}, {NULL, NULL}}},
     {"SenseNova-Loop 9B", " main internal ", 0, {{"hf", "hf.co/sensenova/SenseNova-Loop-9B-GGUF:Q4_K_M"}, {NULL, NULL}}},
+    {"Dory2.0 4B", " main internal ", 0, {{"hf", "hf.co/ai-laboratories/Dory2.0-4B-GGUF:Q4_K_M"}, {NULL, NULL}}},
     {"Qwen3.5 122B-A10B", " main internal vision ", 0, {{"ollama", "qwen3.5:122b-a10b"}, {NULL, NULL}}},
     {"Llama 4 Scout 17B-16E", " main internal ", 0, {{"ollama", "llama4:scout"}, {NULL, NULL}}},
     {"Llama 4 Maverick 17B-128E", " main internal ", 0, {{"ollama", "llama4:maverick"}, {NULL, NULL}}},

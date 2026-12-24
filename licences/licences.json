@@ -134,6 +134,10 @@
   {
    "starts": "hf.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0",
    "licence": "openmdw"
+  },
+  {
+   "starts": "hf.co/ai-laboratories/Dory2.0",
+   "licence": "openmdw"
   }
  ],
  "by_id": {
