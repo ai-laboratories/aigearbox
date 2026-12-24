@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner-ai-laboratories-flowfoundry.png" alt="AI Laboratories | FlowFoundry" width="860" />
+  <img src="docs/assets/banner-ai-laboratories-flowfoundry-accents.png" alt="AI Laboratories | FlowFoundry" width="860" />
 </p>
 
 <h1 align="center">AIGearbox</h1>
