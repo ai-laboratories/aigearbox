@@ -196,7 +196,7 @@ music) and 2 s after the GPU goes quiet following a call that is part of an agen
 arrives and is never reloaded between the calls of one run.
 
 ```mermaid
-flowchart LR
+flowchart TD
     R(["request for model X"]) --> Q{"X resident<br/>on the GPU?"}
     Q -- yes --> A["X serves every call<br/>waiting for it"]
     Q -- no --> L["Mosaic queue<br/>speech, text, image, music, video;<br/>a call that waited two turns goes first"]
