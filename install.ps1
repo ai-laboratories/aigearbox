@@ -62,7 +62,7 @@ if (-not ((Wsl @('-l', '-q')) -match "(?m)^$Distro\s*$")) {
 }
 
 Say 'installing the engine in its Linux (Docker, NVIDIA container toolkit, the engine: several minutes the first time)'
-& wsl.exe -d $Distro -u root -- sh -c "apt-get update -qq >/dev/null 2>&1; command -v curl >/dev/null || apt-get install -y -qq curl ca-certificates >/dev/null; curl -fsSL $LinuxScript | AIGEARBOX_PORT=$Port sh"
+& wsl.exe -d $Distro -u root -- sh -c "apt-get update -qq >/dev/null 2>&1; command -v curl >/dev/null || apt-get install -y -qq curl ca-certificates >/dev/null; curl -fsSL $LinuxScript | AIGEARBOX_PORT=$Port AIGEARBOX_WINDOWS=1 sh"
 if ($LASTEXITCODE -ne 0) { Fail 'the engine could not be installed in its Linux (its words above say why)' }
 
 $keep = "service docker start >/dev/null 2>&1 || systemctl start docker >/dev/null 2>&1; docker start aigearbox >/dev/null 2>&1; exec sleep infinity"

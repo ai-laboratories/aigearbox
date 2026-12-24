@@ -187,6 +187,8 @@ until curl -fsS -m 3 "http://127.0.0.1:$PORT/readyz" >/dev/null 2>&1; do
     sleep 2
 done
 
+[ -n "${AIGEARBOX_WINDOWS:-}" ] && exit 0
+
 cat <<EOF
 
 AIGearbox is running on http://$BIND:$PORT (OpenAI-compatible API at http://127.0.0.1:$PORT/v1), and starts again with the computer.
