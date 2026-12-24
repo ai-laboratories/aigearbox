@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner-aigearbox-box.png" alt="AI Laboratories | AIGearbox" width="860" />
+  <img src="docs/assets/banner-aigearbox-lever.png" alt="AI Laboratories | AIGearbox" width="860" />
 </p>
 
 <h1 align="center">AIGearbox</h1>
@@ -294,7 +294,7 @@ Every release image is scanned with Trivy: 0 critical, 0 high.
 
 `aigearbox` alone opens a menu; every command has a help page (`aigearbox help <command>`).
 
-<p align="center"><img src="docs/assets/console-menu-box.png" alt="aigearbox menu" width="760" /></p>
+<p align="center"><img src="docs/assets/console-menu-lever.png" alt="aigearbox menu" width="760" /></p>
 
 The live view: each request's state, how far it has read its prompt, its decode speed and its latest tokens.
 
