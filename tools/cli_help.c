@@ -184,14 +184,6 @@ static void banner(void) {
     static const unsigned char Ic[6][3] = {{253, 224, 71}, {251, 191, 36}, {245, 158, 11}, {249, 115, 22}, {234, 88, 12}, {194, 65, 12}};
     static const char LABS[4] = {'L', 'A', 'B', 'S'};
     static const unsigned char Pc[3][3] = {{56, 189, 248}, {59, 130, 246}, {124, 58, 237}};
-    static const char *const GB[6][9] = {{"╭", "─", "─", "─", "─", "─", "─", "─", "╮"},
-                                         {"│", " ", " ", "╭", "─", "╮", " ", " ", "│"},
-                                         {"│", " ", " ", "╰", "┬", "╯", " ", " ", "│"},
-                                         {"│", " ", " ", " ", "│", " ", " ", " ", "│"},
-                                         {"│", " ", "╶", "─", "┴", "─", "╴", " ", "│"},
-                                         {"╰", "─", "─", "─", "─", "─", "─", "─", "╯"}};
-    static const unsigned char Kc[2][3] = {{252, 211, 77}, {234, 88, 12}};
-    static const unsigned char Gc[2][3] = {{56, 189, 248}, {37, 99, 235}};
     const int on = colour_on();
     char title[96], who[160];
     snprintf(title, sizeof(title), "AIGearbox %s", AG_CLI_VERSION);
@@ -223,19 +215,6 @@ static void banner(void) {
             reset(on);
         }
         printf("   ");
-        for (int c = 0; c < 9; c++) {
-            int k[3];
-            if (r == 0 || r == 5 || c == 0 || c == 8) mix(Pc, 3, r / 5.0 * 0.6 + c / 8.0 * 0.4, k);
-            else if (r <= 2) mix(Kc, 2, r - 1, k);
-            else k[0] = 209, k[1] = 213, k[2] = 219;
-            if (*GB[r][c] != ' ') fg(on, k[0], k[1], k[2]);
-            printf("%s", GB[r][c]);
-            reset(on);
-        }
-        if (on) printf("\x1b[1;38;2;255;255;255m");
-        printf("  %-8s", r == 2 ? "AI" : r == 3 ? "Gearbox" : "");
-        reset(on);
-        printf("  ");
         if (on) printf("\x1b[38;5;240m");
         if (r == 0 || r == 5) {
             printf(r == 0 ? "╭" : "╰");
