@@ -24,6 +24,7 @@ typedef struct ag_worker_config {
     ag_placement placement;
     int card, n_ctx, n_threads, n_slots;
     int cache_bits;
+    int loops;
     int keep_split, n_layers_experts_in_memory;
     char cpu_cores[256];
     int card_sms;

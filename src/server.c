@@ -2629,6 +2629,7 @@ static srv_t *model_for(server_t *SV, const char *name) {
         snprintf(S->cfg.worker.model, sizeof(S->cfg.worker.model), "%.1023s", e.file);
         if (e.n_ctx > 0) S->cfg.worker.n_ctx = e.n_ctx;
         S->cfg.worker.cache_bits = e.cache_bits;
+        S->cfg.worker.loops = e.loops;
         if (e.threads > 0) S->cfg.worker.n_threads = e.threads;
         snprintf(S->cfg.worker.cpu_cores, sizeof(S->cfg.worker.cpu_cores), "%s", e.cpu_cores);
         if (e.card_sms > 0) S->cfg.worker.card_sms = e.card_sms;
@@ -3154,7 +3155,7 @@ static const char *placement_word(ag_placement p) { return p == AG_PLACE_CARD ? 
 
 typedef struct {
     ag_worker_config w;
-    int set_ctx, set_slots, set_card, set_threads, set_sms, set_place, set_cores, set_bits;
+    int set_ctx, set_slots, set_card, set_threads, set_sms, set_place, set_cores, set_bits, set_loops;
 } asked_t;
 
 static int asked_of(const jv *r, asked_t *q, char *why, size_t why_len) {
@@ -3164,6 +3165,10 @@ static int asked_of(const jv *r, asked_t *q, char *why, size_t why_len) {
     if (num_of(jv_get(r, "cache_bits"), &v)) {
         if (v != 8 && v != 16) { snprintf(why, why_len, "cache_bits is 8 (the default, half the room) or 16 (exact)"); return 400; }
         q->w.cache_bits = (int)v, q->set_bits = 1;
+    }
+    if (num_of(jv_get(r, "loops"), &v)) {
+        if (v < 1 || v > 16 || v != (int)v) { snprintf(why, why_len, "loops is a whole number from 1 (a looped model's family says its most)"); return 400; }
+        q->w.loops = (int)v, q->set_loops = 1;
     }
     if (num_of(jv_get(r, "slots"), &v)) q->w.n_slots = (int)v, q->set_slots = 1;
     if (num_of(jv_get(r, "card"), &v)) q->w.card = (int)v, q->set_card = 1;
@@ -3199,6 +3204,7 @@ static int place_asked(srv_t *S, const asked_t *q, char *why, size_t why_len) {
 #define DIFF(cond, ...) if (cond) k += (size_t)snprintf(diff + k, sizeof(diff) - k, __VA_ARGS__)
         DIFF(q->set_ctx && q->w.n_ctx != c->n_ctx, "%scontext %d", k ? ", " : "", c->n_ctx);
         DIFF(q->set_bits && q->w.cache_bits != (c->cache_bits == 16 ? 16 : 8), "%sa cache of %d bits", k ? ", " : "", c->cache_bits == 16 ? 16 : 8);
+        DIFF(q->set_loops && q->w.loops != (c->loops ? c->loops : 2), "%s%d loops", k ? ", " : "", c->loops ? c->loops : 2);
         DIFF(q->set_slots && (q->w.n_slots ? q->w.n_slots : 1) != (c->n_slots ? c->n_slots : 1), "%s%d slots", k ? ", " : "", c->n_slots ? c->n_slots : 1);
         DIFF(q->set_place && q->w.placement != c->placement, "%splaced %s", k ? ", " : "", placement_word(c->placement));
         DIFF(q->set_card && q->w.card != c->card, "%scard %d", k ? ", " : "", c->card);
@@ -3214,6 +3220,7 @@ static int place_asked(srv_t *S, const asked_t *q, char *why, size_t why_len) {
     ag_worker_config *c = &S->cfg.worker;
     if (q->set_ctx) c->n_ctx = q->w.n_ctx;
     if (q->set_bits) c->cache_bits = q->w.cache_bits;
+    if (q->set_loops) c->loops = q->w.loops;
     if (q->set_slots) c->n_slots = q->w.n_slots;
     if (q->set_place) c->placement = q->w.placement;
     if (q->set_card) c->card = q->w.card;
@@ -3242,6 +3249,7 @@ static jv *placed_json(jarena *a, srv_t *S) {
     jv_set(a, o, "model", jv_str(a, S->id, strlen(S->id)));
     jv_set(a, o, "context_size", jv_int(a, p->n_ctx));
     jv_set(a, o, "cache_bits", jv_int(a, c->cache_bits == 16 ? 16 : 8));
+    if (c->loops > 0) jv_set(a, o, "loops", jv_int(a, c->loops));
     jv_set(a, o, "slots", jv_int(a, ag_supervisor_slots(S->sv)));
     jv_set(a, o, "placement", jv_str(a, placement_word(c->placement), strlen(placement_word(c->placement))));
     jv_set(a, o, "card", jv_int(a, c->card));
@@ -3326,6 +3334,11 @@ static void positions_json(server_t *SV, jarena *a, jv *o) {
             jv_set(a, one, "context_own", jv_bool(e.own_ctx));
             jv_set(a, one, "cache_bits", jv_int(a, e.cache_bits == 16 ? 16 : 8));
             if (g && g_num(g, key, &v) == 0 && v > 0) jv_set(a, one, "context_most", jv_int(a, (long long)v));
+            snprintf(key, sizeof(key), "%s.loop_conditioning.max_loops", g ? g_str(g, "general.architecture") : "");
+            if (g && g_num(g, key, &v) == 0 && v > 0) {
+                jv_set(a, one, "loops", jv_int(a, e.loops > 0 ? e.loops : 2));
+                jv_set(a, one, "loops_most", jv_int(a, (long long)v));
+            }
         }
         jv_push(a, ls, one);
     }
@@ -6212,6 +6225,8 @@ static void test_keep(server_t *SV, srv_t *S, jarena *a, size_t held, int own_ct
     else jv_del(c, "context_own");
     jv_set(a, c, "slots", jv_int(a, w->n_slots > 0 ? w->n_slots : 1));
     jv_set(a, c, "cache_bits", jv_int(a, w->cache_bits == 16 ? 16 : 8));
+    if (w->loops > 0) jv_set(a, c, "loops", jv_int(a, w->loops));
+    else jv_del(c, "loops");
     jv_set(a, c, "placement", jv_str(a, placement_word(w->placement), strlen(placement_word(w->placement))));
     jv_set(a, c, "keep", jv_bool(1));
     if (held) jv_set(a, c, "card_bytes", jv_int(a, (long long)held));

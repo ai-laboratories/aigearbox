@@ -31,7 +31,7 @@ static const struct { const char *name, *words; int runs; } POSITIONS[] = {
     {"separating", "separating a song into its parts (your own position, ruling 42)", 1}};
 
 static int g_nvme;
-#define MAX_FITS 4
+#define MAX_FITS 5
 #define USABLE_SECONDS 180
 
 typedef struct { const unsigned char *p; size_t n; double sum; } sweep_t;

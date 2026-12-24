@@ -39,7 +39,7 @@ size_t ag_card_others = 0;
 
 int ag_card_on_wsl(void) { return access("/dev/dxg", F_OK) == 0; }
 
-static const ag_family *families[] = {&ag_family_qwen35moe, &ag_family_qwen35, &ag_family_clef, &ag_family_qwen3next, &ag_family_sensenova_loop, &ag_family_gemma4, &ag_family_qwen3vl, &ag_family_qwen2vl, &ag_family_qwen25vl, &ag_family_qwen4exp, &ag_family_llama, &ag_family_qwen2, &ag_family_qwen3, &ag_family_qwen3moe, &ag_family_gemma, &ag_family_gemma2, &ag_family_gemma3, &ag_family_gemma3n, &ag_family_phi3, &ag_family_granite, &ag_family_granitemoe, &ag_family_gptoss, &ag_family_mistral3, &ag_family_llama4, &ag_family_olmo2, &ag_family_smollm3, &ag_family_starcoder2, &ag_family_command_r, &ag_family_cohere2, &ag_family_deepseek2, &ag_family_deepseekocr, &ag_family_deepseek2ocr, &ag_family_glm4moelite, &ag_family_olmoe, &ag_family_granitehybrid, &ag_family_glm4, &ag_family_chatglm, &ag_family_starcoder, &ag_family_exaone, &ag_family_phi2, &ag_family_stablelm, &ag_family_falcon, &ag_family_internlm2, &ag_family_lfm2, &ag_family_lfm2moe, &ag_family_lfm3, &ag_family_nemotron_h, &ag_family_nemotron_h_moe, &ag_family_nemotron_h_omni, &ag_family_olmo3, &ag_family_nemotron, &ag_family_inkling2, &ag_family_inkling2_loop};
+static const ag_family *families[] = {&ag_family_qwen35moe, &ag_family_qwen35, &ag_family_clef, &ag_family_qwen3next, &ag_family_sensenova_loop, &ag_family_gemma4, &ag_family_qwen3vl, &ag_family_qwen2vl, &ag_family_qwen25vl, &ag_family_qwen4exp, &ag_family_llama, &ag_family_qwen2, &ag_family_qwen3, &ag_family_qwen3moe, &ag_family_gemma, &ag_family_gemma2, &ag_family_gemma3, &ag_family_gemma3n, &ag_family_phi3, &ag_family_granite, &ag_family_granitemoe, &ag_family_gptoss, &ag_family_mistral3, &ag_family_llama4, &ag_family_olmo2, &ag_family_smollm3, &ag_family_starcoder2, &ag_family_command_r, &ag_family_cohere2, &ag_family_deepseek2, &ag_family_deepseekocr, &ag_family_deepseek2ocr, &ag_family_glm4moelite, &ag_family_olmoe, &ag_family_granitehybrid, &ag_family_glm4, &ag_family_chatglm, &ag_family_starcoder, &ag_family_exaone, &ag_family_phi2, &ag_family_stablelm, &ag_family_falcon, &ag_family_internlm2, &ag_family_lfm2, &ag_family_lfm2moe, &ag_family_lfm3, &ag_family_nemotron_h, &ag_family_nemotron_h_moe, &ag_family_nemotron_h_omni, &ag_family_olmo3, &ag_family_nemotron, &ag_family_inkling2, &ag_family_inkling2_loop, &ag_family_dory2};
 
 int ag_swa_cells(const ag_model *m, int n_ctx) {
     if (m->hp.n_swa <= 0) return 0;
@@ -638,6 +638,8 @@ static void measure_work(ag_model *m, ggml_backend_t card, ggml_backend_dev_t de
     fs.ssm_snap = calloc((size_t)nl, sizeof(*fs.ssm_snap));
     fs.conv_snap = calloc((size_t)nl, sizeof(*fs.conv_snap));
     fs.kv_ram_ctx = ram_state_ctx(m);
+    const int ub = ag_ubatch_for(m, n_mem);
+    fs.ubatch = ub;
     m->fam->state(&fs);
     for (struct ggml_tensor *t = ggml_get_first_tensor(fs.state_ctx); t; t = ggml_get_next_tensor(fs.state_ctx, t)) t->buffer = dummy;
     if (fs.kv_ram_ctx)
@@ -655,8 +657,6 @@ static void measure_work(ag_model *m, ggml_backend_t card, ggml_backend_dev_t de
     ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(dev);
     ggml_backend_buffer_type_t bufts[2] = {buft, host ? host : ggml_backend_cpu_buffer_type()};
     ggml_backend_sched_t sched = ggml_backend_sched_new(backends, bufts, 2, AG_GRAPH_NODES, false, true);
-    const int ub = ag_ubatch_for(m, n_mem);
-    fs.ubatch = ub;
     int sizes[2][2] = {{1, n_ctx < ub ? n_ctx : ub}, {n_slots, ub / n_slots > 0 ? ub / n_slots : 1}};
     int all_slots[512];
     for (int k = 0; k < n_slots && k < 512; k++) all_slots[k] = k;

@@ -86,7 +86,7 @@ and states the arithmetic when it does not fit:
 
 | Modality | Models | Endpoint |
 |---|---|---|
-| [Chat, reasoning, tool calls](#chat-reasoning-and-tool-calls) | 53 architectures, 161 models offered | `/v1/chat/completions`, `/v1/completions` |
+| [Chat, reasoning, tool calls](#chat-reasoning-and-tool-calls) | 54 architectures, 162 models offered | `/v1/chat/completions`, `/v1/completions` |
 | [Vision](#vision-and-ocr) | Qwen 4, Qwen3.5, Gemma 4, Qwen3-VL, Qwen2.5-VL, Gemma 3/3n, LLaVA, MiniCPM-V, ... | `/v1/chat/completions` |
 | [OCR](#vision-and-ocr) | GLM-OCR, DeepSeek-OCR 3B | `/v1/chat/completions` |
 | [Embeddings](#embeddings) | EmbeddingGemma 2, Qwen3-Embedding, bge-m3, nomic, mxbai, all-minilm | `/v1/embeddings` |
@@ -101,7 +101,8 @@ and states the arithmetic when it does not fit:
 
 ### Chat, reasoning and tool calls
 
-- **53 architectures**: Qwen 4, Qwen3.5 (dense and MoE), Qwen3, Qwen3-Next, Qwen3-MoE, Qwen2/2.5, SenseNova-Loop, Gemma 2/3/3n/4,
+- **54 architectures**: Qwen 4, Qwen3.5 (dense and MoE), Qwen3, Qwen3-Next, Qwen3-MoE, Qwen2/2.5, SenseNova-Loop, NVIDIA Dory2.0
+  (looped, 1 to 4 loops a token), Gemma 2/3/3n/4,
   Llama 2/3.x/4, Mistral, Mixtral, Ministral 3, gpt-oss, DeepSeek V2/V3/R1/Coder-V2, GLM-4 and GLM-4.7-Flash, ChatGLM,
   Granite (dense, MoE, Mamba-2 hybrid), Phi-2/3, OLMo 2/3, OLMoE, SmolLM3, StarCoder 1/2, Command R, Cohere 2, EXAONE, StableLM,
   Falcon, InternLM2, LFM2/2-MoE/3, Nemotron and Nemotron-H (dense, MoE, Omni), Inkling 2.
@@ -272,6 +273,17 @@ Language models on an RTX 3060 12 GB (Ryzen 5 5500, 30 GB RAM, NVMe), 8-bit KV c
 | Gemma 4 12B | 1,204 | 37 | 925 | 33 |
 | SenseNova-Loop 9B | 1,015 | 33 | 884 | 27 |
 
+NVIDIA Dory2.0 4B (Q4_K_M, 65,536 tokens read whole, then 128 written), by loops a token:
+
+| Loops | Prefill 65K | Decode at 65K | VRAM |
+|---|---|---|---|
+| 2 (default) | 1,222 | 37.7 | 3.5 GiB |
+| 3 | 932 | 28.5 | 4.0 GiB |
+| 4 | 753 | 22.9 | 4.4 GiB |
+
+Dory2.0 is verified against llama.cpp pull request #32766 (the commit NVIDIA's model card pins) on NVIDIA's BF16 weights: token for
+token at 1, 2 and 4 loops. Its Q4_K_M and Q8_0 are made by `aigearbox quantize`, byte for byte the files `llama-quantize` writes.
+
 With MTP: Qwen 4 35B-A3B 48 to 57 tok/s on JSON and code, SenseNova-Loop 9B 55.7 tok/s with three drafts. Context windows found by
 the fit test: Qwen 4 35B-A3B 65,536 (read whole in 65 s), Qwen3.5 9B 102,400 (read whole in 32 s), Llama 3.2 1B 131,072
 (read whole in 69 s, 61 tok/s at its end).
@@ -314,6 +326,7 @@ out/cuda13/aigearbox suggest main                              # the models that
 out/cuda13/aigearbox pull hf ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M
 out/cuda13/aigearbox licence accept hf.co/ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M
 out/cuda13/aigearbox run hf.co/ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M
+out/cuda13/aigearbox quantize model-BF16.gguf model-Q4_K_M.gguf Q4_K_M   # Q4_K_M, Q5_K_M, Q6_K, Q8_0, Q4_0 and more
 ```
 
 Positions and Mosaic:

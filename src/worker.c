@@ -909,6 +909,11 @@ static void worker_main(int fd, const ag_worker_config *cfg, int life) {
     if (ag_film_family_of(cfg->model)) film_worker_main(fd, cfg, used_before, have_before);
     if (ag_separate_family_of(cfg->model)) separate_worker_main(fd, cfg, used_before, have_before);
     if (ag_lips_family_of(cfg->model)) lips_worker_main(fd, cfg, used_before, have_before);
+    if (cfg->loops > 0) {
+        char lp[16];
+        snprintf(lp, sizeof(lp), "%d", cfg->loops);
+        setenv("AG_LOOPS", lp, 1);
+    }
     ag_model *m = ag_model_open(cfg->model, why, sizeof(why));
     if (m && m->embedding) embed_worker_main(fd, m, cfg, used_before, have_before);
     if (m && ag_decider_is(m)) decide_worker_main(fd, m, cfg, used_before, have_before);

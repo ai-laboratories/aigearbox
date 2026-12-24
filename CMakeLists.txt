@@ -17,7 +17,7 @@ set(GGML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 add_compile_definitions(GGML_MAX_NAME=128)
 add_subdirectory(third_party/ggml)
 
-add_library(aigearbox STATIC src/loader.c src/json.c src/model.c src/qwen35.c src/qwen4exp.c src/llama.c src/gptoss.c src/inkling2.c src/cohere.c src/deepseek2.c src/gemma4.c src/qwen3vl.c src/tokenizer.c src/grammar.c src/ecma_regex.c src/peg_util.c src/peg_schema.c src/peg_jsg.c src/peg.c src/peg_chat.c src/chat_reader.c src/direct_calls.c src/jinja.c src/chat.c src/ollama_tmpl.c src/ollama_api.c src/ollama_ucd.c src/ollama_render.c src/ollama_parse.c src/chat_caps.c src/autoparser.c src/peg_auto.c src/worker.c src/sched.c src/store.c src/sample.cpp src/http.c src/server.c src/yaml.c
+add_library(aigearbox STATIC src/loader.c src/json.c src/model.c src/qwen35.c src/dory2.c src/qwen4exp.c src/llama.c src/gptoss.c src/inkling2.c src/cohere.c src/deepseek2.c src/gemma4.c src/qwen3vl.c src/tokenizer.c src/grammar.c src/ecma_regex.c src/peg_util.c src/peg_schema.c src/peg_jsg.c src/peg.c src/peg_chat.c src/chat_reader.c src/direct_calls.c src/jinja.c src/chat.c src/ollama_tmpl.c src/ollama_api.c src/ollama_ucd.c src/ollama_render.c src/ollama_parse.c src/chat_caps.c src/autoparser.c src/peg_auto.c src/worker.c src/sched.c src/store.c src/sample.cpp src/http.c src/server.c src/yaml.c
             src/sha256.c src/fetch.c src/library.c src/family_defaults.c src/card_share.c src/vision.c src/audio.c src/part_load.c src/card_ram.c src/offers.c src/positions.c src/tools.c src/run.c src/lips.c src/separate.c src/licences.c src/limitations.c src/known.c src/agent.c src/embed.c src/hear.c src/hear_whisper.c src/hear_parakeet.c src/sound.c src/speak.c src/speak_kokoro.c src/speak_qwen3tts.c src/speak_omnivoice.c src/talk.c src/decide.c src/clef.c src/picture.c src/picture_parts.c src/picture_zimage.c src/picture_flux2.c src/picture_dreamshaper.c src/tokenizer_clip.c src/music.c src/music_acestep.c src/music_stableaudio.c src/noise_torch.c src/video.c src/video_wan.c src/video_ltx.c src/stfile.c src/torch_module.c src/phonemize_en.c src/g2p_bart.c src/phonemize_data.S
             third_party/unicode/unicode_flags.c)
 target_include_directories(aigearbox PUBLIC include PRIVATE src)
@@ -149,7 +149,7 @@ add_executable(ag_sup tools/ag_sup.c)
 add_executable(ag_yaml tools/ag_yaml.c)
 target_link_libraries(ag_yaml PRIVATE aigearbox)
 target_include_directories(ag_yaml PRIVATE src)
-add_executable(aigearbox_bin tools/aigearbox.c tools/chat.c tools/machine.c tools/client.c tools/suggest.c tools/cli_help.c)
+add_executable(aigearbox_bin tools/aigearbox.c tools/chat.c tools/machine.c tools/client.c tools/suggest.c tools/cli_help.c tools/quantize.c)
 target_include_directories(aigearbox_bin PRIVATE src tools)
 set_target_properties(aigearbox_bin PROPERTIES OUTPUT_NAME aigearbox)
 target_link_libraries(aigearbox_bin PRIVATE aigearbox)

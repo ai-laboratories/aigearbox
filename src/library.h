@@ -34,6 +34,7 @@ typedef struct ag_entry {
     char digest[80];
     int n_ctx;
     int cache_bits;
+    int loops;
     int threads;
     char cpu_cores[256];
     int card_sms;

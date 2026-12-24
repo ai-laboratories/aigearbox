@@ -12,6 +12,7 @@
 #include "cli_help.h"
 #include "card_share.h"
 #include "machine.h"
+#include "quantize.h"
 
 static int usage(void) {
     ag_cli_help_list(stderr);
@@ -100,6 +101,7 @@ int main(int argc, char **argv) {
         printf("%zu %zu %zu %zu\n", first, most, total, u);
         return 0;
     }
+    if (!strcmp(argv[1], "quantize")) return ag_cli_quantize(argc, argv);
     const int crc = ag_cli_client(argc, argv);
     if (crc != -1) return crc;
     if (argc >= 2 && !strcmp(argv[1], "chat")) return chat_main(argc, argv);

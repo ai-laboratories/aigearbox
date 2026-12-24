@@ -50,6 +50,11 @@ static const cli_cmd CMDS[] = {
     {"create", "Models on this computer", "<new> --from <model> [key=value ...] | <new> -f <Modelfile>",
      "Make a model of your own from another, with its own settings, instructions or template.",
      "aigearbox create helper --from qwen3.5:9b temperature=0.3"},
+    {"quantize", "Models on this computer", "<in.gguf> <out.gguf> Q4_K_M | Q8_0 | Q6_K | Q5_K_M | Q5_K_S | Q4_K_S | Q5_1 | Q5_0 | Q4_1 | Q4_0 "
+                                            "[--threads N]",
+     "Make a smaller GGUF file of a model from its F16, BF16 or F32 file, here with no server: the same bytes llama-quantize makes from it "
+     "(no importance matrix).",
+     "aigearbox quantize NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16.gguf Dory2.0-4B-Q4_K_M.gguf Q4_K_M"},
     {"card", "Models on this computer", "<model> [set key=value ... | unset key ... | reset]",
      "A model's card: the settings it is loaded and answers with (context, cache bits, sampling, instructions).",
      "aigearbox card qwen3.5:9b set context_size=65536"},
