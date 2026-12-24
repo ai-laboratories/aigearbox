@@ -1,6 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" fill="none" stroke="#1f2328" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
-<defs><linearGradient id="knob" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fbbf24"/><stop offset="1" stop-color="#ea580c"/></linearGradient></defs>
-<path d="M51.22,15.86 L53.54,5.38 L66.46,5.38 L68.78,15.86 L85.00,22.58 L94.05,16.81 L103.19,25.95 L97.42,35.00 L104.14,51.22 L114.62,53.54 L114.62,66.46 L104.14,68.78 L97.42,85.00 L103.19,94.05 L94.05,103.19 L85.00,97.42 L68.78,104.14 L66.46,114.62 L53.54,114.62 L51.22,104.14 L35.00,97.42 L25.95,103.19 L16.81,94.05 L22.58,85.00 L15.86,68.78 L5.38,66.46 L5.38,53.54 L15.86,51.22 L22.58,35.00 L16.81,25.95 L25.95,16.81 L35.00,22.58 Z"/>
-<path d="M38 44 V80 M60 44 V80 M82 44 V80 M38 62 H82"/>
-<circle cx="60" cy="38" r="9" fill="url(#knob)" stroke="none"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="6 6 98 98" width="120" height="120" fill="none" stroke="#1f2328" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+<defs><linearGradient id="knob" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fcd34d"/><stop offset="1" stop-color="#ea580c"/></linearGradient></defs>
+<path d="M24 30 V98 M60 22 V98 M96 22 V98 M24 60 H96"/>
+<circle cx="24" cy="24" r="17" fill="url(#knob)" stroke="none"/>
 </svg>

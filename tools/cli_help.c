@@ -167,20 +167,31 @@ static void fg(int on, int r, int g, int b) { if (on) printf("\x1b[38;2;%d;%d;%d
 static void bg(int on, int r, int g, int b) { if (on) printf("\x1b[48;2;%d;%d;%dm", r, g, b); }
 static void reset(int on) { if (on) printf("\x1b[0m"); }
 
+static void mix(const unsigned char s[][3], int n, double t, int out[3]) {
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    const double x = t * (n - 1);
+    int i = (int)x;
+    if (i > n - 2) i = n - 2;
+    const double f = x - i;
+    for (int k = 0; k < 3; k++) out[k] = (int)(s[i][k] + (s[i + 1][k] - s[i][k]) * f + 0.5);
+}
+
 static void banner(void) {
     static const char *const A[6] = {"  ▄███▄  ", " ███▀███ ", "███   ███",
                                      "█████████", "███   ███", "███   ███"};
     static const unsigned char Ac[6][3] = {{34, 211, 238}, {14, 165, 233}, {2, 132, 199}, {3, 105, 161}, {7, 89, 133}, {12, 74, 110}};
     static const unsigned char Ic[6][3] = {{253, 224, 71}, {251, 191, 36}, {245, 158, 11}, {249, 115, 22}, {234, 88, 12}, {194, 65, 12}};
     static const char LABS[4] = {'L', 'A', 'B', 'S'};
-    static const char *const LV[6][7] = {{" ", " ", " ", " ", " ", " ", " "},
-                                         {" ", "▄", "█", "█", "█", "▄", " "},
-                                         {" ", " ", "▀", "█", "▀", " ", " "},
-                                         {"┃", " ", " ", "█", " ", " ", "┃"},
-                                         {"┣", "━", "━", "╋", "━", "━", "┫"},
-                                         {"┃", " ", " ", "┃", " ", " ", "┃"}};
-    static const char LVc[6][8] = {"       ", " KKKKK ", "  KSK  ", "G  S  G", "GGGGGGG", "G  G  G"};
-    static const unsigned char Kc[3][3] = {{253, 224, 71}, {251, 191, 36}, {234, 88, 12}};
+    static const unsigned char Pc[3][3] = {{56, 189, 248}, {59, 130, 246}, {124, 58, 237}};
+    static const char *const GB[6][11] = {{"▄", "█", "█", "█", "▄", " ", " ", " ", " ", " ", " "},
+                                          {"▀", "█", "█", "█", "▀", " ", "▄", " ", " ", " ", "▄"},
+                                          {" ", " ", "█", " ", " ", " ", "█", " ", " ", " ", "█"},
+                                          {" ", " ", "█", "▄", "▄", "▄", "█", "▄", "▄", "▄", "█"},
+                                          {" ", " ", "█", " ", " ", " ", "█", " ", " ", " ", "█"},
+                                          {" ", " ", "▀", " ", " ", " ", "▀", " ", " ", " ", "▀"}};
+    static const unsigned char Kc[2][3] = {{252, 211, 77}, {234, 88, 12}};
+    static const unsigned char Gc[2][3] = {{56, 189, 248}, {37, 99, 235}};
     const int on = colour_on();
     char title[96], who[160];
     snprintf(title, sizeof(title), "AIGearbox %s", AG_CLI_VERSION);
@@ -196,20 +207,31 @@ static void banner(void) {
         printf(" ");
         fg(on, Ic[r][0], Ic[r][1], Ic[r][2]), printf("███"), reset(on);
         printf("  ");
-        bg(on, 2, 132, 199);
-        if (on) printf("\x1b[1;38;2;255;255;255m");
-        if (on) printf(r >= 1 && r <= 4 ? "   %c   " : "       ", r >= 1 && r <= 4 ? LABS[r - 1] : ' ');
-        else if (r == 0 || r == 5) printf("%s", r == 0 ? "\u250f\u2501\u2501\u2501\u2501\u2501\u2513" : "\u2517\u2501\u2501\u2501\u2501\u2501\u251b");
-        else printf("\u2503  %c  \u2503", LABS[r - 1]);
-        reset(on);
-        printf("   ");
         for (int c = 0; c < 7; c++) {
-            const char k = LVc[r][c];
-            if (k == 'K') fg(on, Kc[r][0], Kc[r][1], Kc[r][2]);
-            else if (k == 'S') fg(on, 156, 163, 175);
-            else if (k == 'G') fg(on, 14, 165, 233);
-            printf("%s", LV[r][c]);
-            if (k != ' ') reset(on);
+            int k[3];
+            mix(Pc, 3, r / 5.0 * 0.75 + c / 6.0 * 0.25, k);
+            if (r == 0 || r == 5) {
+                if (on) fg(on, k[0], k[1], k[2]), printf("%s", c == 0 ? (r ? "▝" : "▗") : c == 6 ? (r ? "▘" : "▖") : c == 1 || c == 5 ? (r ? "▀" : "▄") : "█");
+                else printf("%s", c == 0 ? (r ? "╰" : "╭") : c == 6 ? (r ? "╯" : "╮") : "─");
+            } else if (on) {
+                bg(on, k[0], k[1], k[2]), printf("\x1b[1;38;2;255;255;255m%c", c == 3 ? LABS[r - 1] : ' ');
+            } else if (c == 0 || c == 6) {
+                printf("│");
+            } else {
+                printf("%c", c == 3 ? LABS[r - 1] : ' ');
+            }
+            reset(on);
+        }
+        printf("   ");
+        for (int c = 0; c < 11; c++) {
+            int k[3];
+            if (*GB[r][c] != ' ') {
+                if (r <= 1 && c <= 4) mix(Kc, 2, r, k);
+                else mix(Gc, 2, r / 5.0, k);
+                fg(on, k[0], k[1], k[2]);
+            }
+            printf("%s", GB[r][c]);
+            reset(on);
         }
         if (on) printf("\x1b[1;38;2;255;255;255m");
         printf("  %-8s", r == 2 ? "AI" : r == 3 ? "Gearbox" : "");
