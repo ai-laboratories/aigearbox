@@ -162,6 +162,8 @@ static void read_settings(ag_library *l, const char *fname) {
     if (num_of(get(c, "context_size"), &v)) e.n_ctx = (int)v;
     if (num_of(get(c, "cache_bits"), &v) && (v == 8 || v == 16)) e.cache_bits = (int)v;
     if (num_of(get(c, "loops"), &v) && v >= 1 && v <= 16) e.loops = (int)v;
+    const jv *ss = get(c, "self_speculation");
+    e.self_spec = ss && ((ss->t == J_BOOL && ss->u.b) || (ss->t == J_STR && ss->u.s.n == 4 && !strncmp(ss->u.s.s, "true", 4)));
     const jv *ow = get(c, "context_own");
     e.own_ctx = ow && ((ow->t == J_BOOL && ow->u.b) || (ow->t == J_STR && ow->u.s.n == 4 && !strncmp(ow->u.s.s, "true", 4)));
     if (num_of(get(c, "threads"), &v)) e.threads = (int)v;
@@ -418,6 +420,7 @@ static void resolve_cards(ag_library *l) {
             if (k->n_ctx) m.n_ctx = k->n_ctx, m.own_ctx = k->own_ctx;
             if (k->cache_bits) m.cache_bits = k->cache_bits;
             if (k->loops) m.loops = k->loops;
+            if (k->self_spec) m.self_spec = k->self_spec;
             if (k->threads) m.threads = k->threads;
             if (k->cpu_cores[0]) snprintf(m.cpu_cores, sizeof(m.cpu_cores), "%s", k->cpu_cores);
             if (k->card_sms) m.card_sms = k->card_sms;

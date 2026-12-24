@@ -16,6 +16,7 @@ typedef struct {
 
 typedef struct {
     int n_in, n_rec, n_out, n_phys, loops, max_loops, n_cond, rank, mixing, hh;
+    int nt, draft;
     char kind[256];
     lin_t cond_up, cond_down, entry_gamma, entry_beta, exit_gate, input_mix, state_update;
     struct ggml_tensor *entry_norm, *state_alpha;
@@ -81,6 +82,7 @@ static struct ggml_tensor *need(ag_model *m, int il, const char *name, int64_t a
 #define NEED_LIN(dst, il, name, in, out) do { NEED((dst).w, il, name ".weight", in, out); NEED((dst).b, il, name ".bias", out, 1); } while (0)
 
 static int phys_of(const dory_t *d, int il) {
+    if (d->draft && il >= d->nt) return il - d->nt;
     if (il < d->n_in) return il;
     if (il < d->n_in + d->n_rec * d->loops) return d->n_in + (il - d->n_in) % d->n_rec;
     return il - d->n_rec * (d->loops - 1);
@@ -130,7 +132,11 @@ static int bind(ag_model *m, char *why, size_t len) {
     d->n_in = n_in, d->n_rec = n_rec, d->n_out = n_out, d->n_phys = n_phys, d->loops = loops, d->max_loops = max_loops;
     d->n_cond = n_cond, d->rank = rank, d->mixing = mixing, d->hh = hh;
     memcpy(d->kind, pat, (size_t)n_phys + 1);
-    hp->n_layer = n_in + n_rec * loops + n_out;
+    d->nt = n_in + n_rec * loops + n_out;
+    const char *ld = getenv("AG_LOOP_DRAFT");
+    d->draft = loops > 1 && ld && *ld == '1';
+    hp->n_layer = d->nt + (d->draft ? n_phys : 0);
+    m->draft_from = d->draft ? d->nt : 0;
 
     struct ggml_tensor *emb = ggml_get_tensor(m->meta, "token_embd.weight");
     if (!emb) { ag_say(why, len, "the model has no tensor token_embd.weight"); return -1; }
@@ -203,15 +209,25 @@ static void state(ag_session *s) {
     const int64_t kd = (int64_t)hp->ssm_d_state * hp->ssm_n_group, vd = hp->ssm_d_inner;
     const int64_t conv_dim = (int64_t)d->hh * vd + (int64_t)(d->hh + 1) * kd;
     const int64_t dv = hp->ssm_d_inner / hp->ssm_dt_rank;
+    int64_t keep = 0;
     for (int il = 0; il < hp->n_layer; il++) {
         const ag_layer *L = &m->layers[il];
         if (L->recurrent) {
             s->conv[il] = ggml_new_tensor_2d(s->state_ctx, GGML_TYPE_F32, (hp->ssm_d_conv - 1) * conv_dim, s->n_slots);
             s->ssm[il] = ggml_new_tensor_2d(s->state_ctx, GGML_TYPE_F32, (int64_t)hp->ssm_d_state * dv * hp->ssm_dt_rank, s->n_slots);
+            if (d->draft && il >= d->nt) keep += s->conv[il]->ne[0] + s->ssm[il]->ne[0];
+            else if (d->draft && s->ssm_snap) {
+                s->ssm_snap[il] = ggml_new_tensor_2d(s->state_ctx, GGML_TYPE_F32, s->ssm[il]->ne[0], (int64_t)AG_SNAP_MOST * d->hh);
+                s->conv_snap[il] = ggml_new_tensor_1d(s->state_ctx, GGML_TYPE_F32, (hp->ssm_d_conv - 1 + AG_SNAP_MOST) * conv_dim);
+            }
         } else if (!L->ffn_only) {
             s->k[il] = ggml_new_tensor_2d(s->state_ctx, ag_kv_type(s, hp->head_dim), (int64_t)hp->head_dim * hp->n_head_kv, s->n_cells);
             s->v[il] = ggml_new_tensor_2d(s->state_ctx, ag_kv_type(s, hp->head_dim), (int64_t)hp->head_dim * hp->n_head_kv, s->n_cells);
         }
+    }
+    if (d->draft) {
+        s->draft_keep = keep ? ggml_new_tensor_1d(s->state_ctx, GGML_TYPE_F32, keep) : NULL;
+        s->snap_steps = d->hh, s->snap_conv_ch = conv_dim;
     }
 }
 
@@ -303,7 +319,19 @@ static struct ggml_tensor *gdp(ag_session *s, struct ggml_context *c, struct ggm
     struct ggml_tensor *b = ggml_reshape_4d(c, ggml_sigmoid(c, ggml_mul_mat(c, L->w_beta, x)), 1, hv, m * nt, ns);
     struct ggml_tensor *st = ggml_reshape_4d(c, ssm_rows ? ssm_rows : ggml_get_rows(c, s->ssm[il], p->seq_ids), sk, sv, hv, ns);
 
-    struct ggml_tensor *r = ggml_gated_delta_net_ext(c, q, k, v, g, b, st, NULL, NULL, NULL, NULL, false);
+    const int K = p->snap > 1 && ns == 1 && nt == p->snap && s->ssm_snap && s->ssm_snap[il] ? (int)(p->snap * m) : 0;
+    struct ggml_tensor *r;
+    if (K) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+        r = ggml_gated_delta_net(c, q, k, v, g, b, st, K);
+#pragma GCC diagnostic pop
+        ggml_build_forward_expand(gf, ggml_cpy(c, ggml_view_1d(c, r, sk * sv * hv * K, ggml_row_size(r->type, sv * hv * m * nt * ns)),
+                                               ggml_view_1d(c, s->ssm_snap[il], sk * sv * hv * K, 0)));
+        ggml_build_forward_expand(gf, ggml_cpy(c, ggml_view_1d(c, cin, ggml_nelements(cin), 0), ggml_view_1d(c, s->conv_snap[il], ggml_nelements(cin), 0)));
+    } else {
+        r = ggml_gated_delta_net_ext(c, q, k, v, g, b, st, NULL, NULL, NULL, NULL, false);
+    }
     struct ggml_tensor *out = ggml_view_4d(c, r, sv, hv, nt, ns, ggml_row_size(r->type, sv), ggml_row_size(r->type, sv * hv) * (size_t)m,
                                            ggml_row_size(r->type, sv * hv * m * nt), ggml_row_size(r->type, sv * hv) * (size_t)(m - 1));
     struct ggml_tensor *next = ggml_view_4d(c, r, sk, sv, hv, ns, ggml_row_size(r->type, sk), ggml_row_size(r->type, sk * sv),
@@ -342,6 +370,35 @@ static struct ggml_tensor *layer(ag_session *s, struct ggml_context *c, struct g
     return ggml_format_name(ggml_add(c, x, cur), "l_out-%d", il);
 }
 
+static struct ggml_tensor *visits(ag_session *s, struct ggml_context *c, struct ggml_cgraph *gf, ag_pass *p, struct ggml_tensor *x, int il,
+                                  int loops) {
+    const ag_hparams *hp = &s->m->hp;
+    const dory_t *d = DORY(s->m);
+    struct ggml_tensor *conds[16];
+    const float budget = (float)(loops < d->max_loops ? loops : d->max_loops) / (float)d->max_loops;
+    for (int i = 0; i < loops && i < 16; i++) conds[i] = condition(c, d, (float)(i + 1) / (float)loops, budget);
+    struct ggml_tensor *alpha = ggml_softplus(c, d->state_alpha);
+    for (int i = 0; i < d->n_in; i++) x = layer(s, c, gf, il++, x, NULL, p);
+    struct ggml_tensor *input_h = x, *st = x;
+    for (int k = 0; k < loops; k++) {
+        struct ggml_tensor *cnd = conds[k];
+        struct ggml_tensor *loop_input = ggml_add(c, st, input_h), *cur = loop_input;
+        if (k > 0) {
+            cur = norm(c, cur, d->entry_norm, hp->eps);
+            cur = ggml_add(c, ggml_mul(c, cur, ggml_scale_bias(c, lin(c, &d->entry_gamma, cnd), 1.0f, 1.0f)), lin(c, &d->entry_beta, cnd));
+            if (d->mixing) cur = ggml_add(c, cur, ggml_mul(c, input_h, lin(c, &d->input_mix, cnd)));
+        }
+        for (int i = 0; i < d->n_rec; i++) cur = layer(s, c, gf, il++, cur, cnd, p);
+        struct ggml_tensor *beta = ggml_mul(c, ggml_sigmoid(c, lin(c, &d->state_update, loop_input)), alpha);
+        struct ggml_tensor *moved = ggml_add(c, st, ggml_mul(c, beta, ggml_sub(c, cur, st)));
+        struct ggml_tensor *gate = ggml_scale_bias(c, lin(c, &d->exit_gate, cnd), 1.0f, k == 0 ? 1.0f : 0.0f);
+        st = ggml_format_name(ggml_add(c, st, ggml_mul(c, ggml_sub(c, moved, st), gate)), "loop_state-%d", k);
+    }
+    x = st;
+    for (int i = 0; i < d->n_out; i++) x = layer(s, c, gf, il++, x, conds[loops - 1], p);
+    return x;
+}
+
 static void graph(ag_session *s, struct ggml_context *c, struct ggml_cgraph *gf, ag_pass *p) {
     const ag_model *m = s->m;
     const ag_hparams *hp = &m->hp;
@@ -364,31 +421,8 @@ static void graph(ag_session *s, struct ggml_context *c, struct ggml_cgraph *gf,
     ggml_set_input(p->mask);
     ggml_set_input(p->out_ids);
 
-    struct ggml_tensor *conds[16];
-    const float budget = (float)(d->loops < d->max_loops ? d->loops : d->max_loops) / (float)d->max_loops;
-    for (int i = 0; i < d->loops && i < 16; i++) conds[i] = condition(c, d, (float)(i + 1) / (float)d->loops, budget);
-    struct ggml_tensor *alpha = ggml_softplus(c, d->state_alpha);
-
     struct ggml_tensor *x = p->embd ? p->embd : ggml_get_rows(c, m->tok_embd, p->tokens);
-    int il = 0;
-    for (int i = 0; i < d->n_in; i++) x = layer(s, c, gf, il++, x, NULL, p);
-    struct ggml_tensor *input_h = x, *st = x;
-    for (int k = 0; k < d->loops; k++) {
-        struct ggml_tensor *cnd = conds[k];
-        struct ggml_tensor *loop_input = ggml_add(c, st, input_h), *cur = loop_input;
-        if (k > 0) {
-            cur = norm(c, cur, d->entry_norm, hp->eps);
-            cur = ggml_add(c, ggml_mul(c, cur, ggml_scale_bias(c, lin(c, &d->entry_gamma, cnd), 1.0f, 1.0f)), lin(c, &d->entry_beta, cnd));
-            if (d->mixing) cur = ggml_add(c, cur, ggml_mul(c, input_h, lin(c, &d->input_mix, cnd)));
-        }
-        for (int i = 0; i < d->n_rec; i++) cur = layer(s, c, gf, il++, cur, cnd, p);
-        struct ggml_tensor *beta = ggml_mul(c, ggml_sigmoid(c, lin(c, &d->state_update, loop_input)), alpha);
-        struct ggml_tensor *moved = ggml_add(c, st, ggml_mul(c, beta, ggml_sub(c, cur, st)));
-        struct ggml_tensor *gate = ggml_scale_bias(c, lin(c, &d->exit_gate, cnd), 1.0f, k == 0 ? 1.0f : 0.0f);
-        st = ggml_format_name(ggml_add(c, st, ggml_mul(c, ggml_sub(c, moved, st), gate)), "loop_state-%d", k);
-    }
-    x = st;
-    for (int i = 0; i < d->n_out; i++) x = layer(s, c, gf, il++, x, conds[d->loops - 1], p);
+    x = visits(s, c, gf, p, x, p->draft && d->draft ? d->nt : 0, p->draft && d->draft ? 1 : d->loops);
     x = ggml_get_rows(c, x, p->out_ids);
     x = ggml_set_name(norm(c, x, m->output_norm, hp->eps), "result_norm");
     p->logits = ggml_set_name(ggml_mul_mat(c, m->output, x), "result_output");

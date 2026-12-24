@@ -93,7 +93,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <vector>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 #include "ggml-backend-dl.h"
@@ -519,6 +523,60 @@ const ggml_cuda_device_info & ggml_cuda_info() {
     return info;
 }
 
+// AIGearbox (AIGEARBOX-FINAL step 17, Mosaic's warm copy; owner 2026-12-24: "thinking models only and as optional that can be disabled
+// from the platform"): with GGML_CUDA_WARM=1 a buffer on the card is a VMM mapping, its addresses reserved apart from its memory, so its
+// content can go down into the computer's memory and its card memory be let go while every address stays as it is; brought back up at
+// the same addresses, nothing that points into it moves (its tensors, the kept graphs, the captured CUDA graphs). The pools the same.
+struct ggml_backend_cuda_buffer_context;
+struct ggml_cuda_pool_vmm;
+static std::mutex ggml_cuda_warm_mu;
+static std::vector<ggml_backend_cuda_buffer_context *> ggml_cuda_warm_buffers;
+static std::vector<ggml_cuda_pool_vmm *> ggml_cuda_warm_pools;
+static size_t ggml_cuda_cold_bytes = 0;    // the card buffers made by cudaMalloc beside them: a warm copy cannot let those go
+#if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP)
+static void ggml_cuda_warm_host_free(void * p, size_t n);
+#endif
+static bool ggml_cuda_warm_is_down = false;
+
+static bool ggml_cuda_warm_asked(int device) {
+#if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP)
+    const char * e = getenv("GGML_CUDA_WARM");
+    return e && e[0] == '1' && ggml_cuda_info().devices[device].vmm && !ggml_cuda_p2p_enabled() && !ggml_cuda_unified_memory_enabled();
+#else
+    GGML_UNUSED(device);
+    return false;
+#endif
+}
+
+#if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP)
+// card memory of size bytes (a multiple of the granularity) mapped at va, read and written by its own card alone
+static CUresult ggml_cuda_warm_map(CUdeviceptr va, size_t size, int physical_device) {
+    CUmemAllocationProp prop = {};
+    prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
+    prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+    prop.location.id = physical_device;
+    CUmemGenericAllocationHandle handle;
+    CUresult err = cuMemCreate(&handle, size, &prop, 0);
+    if (err != CUDA_SUCCESS) {
+        return err;
+    }
+    err = cuMemMap(va, size, 0, handle, 0);
+    (void)cuMemRelease(handle);    // the mapping holds the memory from now on; unmapped, it is let go
+    if (err != CUDA_SUCCESS) {
+        return err;
+    }
+    CUmemAccessDesc access = {};
+    access.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+    access.location.id = physical_device;
+    access.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
+    err = cuMemSetAccess(va, size, &access, 1);
+    if (err != CUDA_SUCCESS) {
+        (void)cuMemUnmap(va, size);
+    }
+    return err;
+}
+#endif
+
 // #define DEBUG_CUDA_MALLOC
 
 // buffer pool for cuda (legacy)
@@ -671,13 +729,47 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
     std::vector<std::pair<CUdeviceptr, size_t>> mappings;
 #endif
 
+    bool down = false;    // AIGearbox: its memory let go by a warm copy, its addresses kept (warm_down)
+
     explicit ggml_cuda_pool_vmm(int device) :
         device(device),
         physical_device(ggml_cuda_get_physical_device(device)),
         granularity(ggml_cuda_info().devices[device].vmm_granularity) {
+        std::lock_guard<std::mutex> lock(ggml_cuda_warm_mu);
+        ggml_cuda_warm_pools.push_back(this);
     }
 
+#if !defined(GGML_USE_HIP)
+    // its card memory let go with its addresses kept, the bytes let go
+    size_t warm_down() {
+        if (pool_addr == 0 || pool_size == 0 || down) {
+            return 0;
+        }
+        GGML_ASSERT(pool_used == 0);
+        CU_CHECK(cuMemUnmap(pool_addr, pool_size));
+        down = true;
+        return pool_size;
+    }
+
+    // its whole size mapped again as one: what it held when it went down, so a captured graph's scratch is there again
+    bool warm_up() {
+        if (!down) {
+            return true;
+        }
+        if (ggml_cuda_warm_map(pool_addr, pool_size, physical_device) != CUDA_SUCCESS) {
+            (void)cudaGetLastError();
+            return false;
+        }
+        down = false;
+        return true;
+    }
+#endif
+
     ~ggml_cuda_pool_vmm() {
+        {
+            std::lock_guard<std::mutex> lock(ggml_cuda_warm_mu);
+            ggml_cuda_warm_pools.erase(std::remove(ggml_cuda_warm_pools.begin(), ggml_cuda_warm_pools.end(), this), ggml_cuda_warm_pools.end());
+        }
         if (pool_addr != 0) {
 #if defined(GGML_USE_HIP)
             // Workaround for https://github.com/ROCm/ROCR-Runtime/issues/285
@@ -685,13 +777,16 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
                 CU_CHECK(cuMemUnmap(mapping.first, mapping.second));
             }
 #else
-            CU_CHECK(cuMemUnmap(pool_addr, pool_size));
+            if (!down && pool_size) {
+                CU_CHECK(cuMemUnmap(pool_addr, pool_size));
+            }
 #endif
             CU_CHECK(cuMemAddressFree(pool_addr, max_size));
         }
     }
 
     void * alloc(size_t size, size_t * actual_size) override {
+        GGML_ASSERT(!down);    // AIGearbox: nothing runs on a model whose card part is down
         // round up the allocation size to the alignment to ensure that all allocations are aligned for all data types
         const size_t alignment = 128;
         size = alignment * ((size + alignment - 1) / alignment);
@@ -1023,6 +1118,13 @@ struct ggml_backend_cuda_buffer_context {
     void * dev_ptr = nullptr;
     std::string name;
     bool ram = false;    // AIGearbox: the computer's memory, pinned and mapped, the card reading it there (a RAM buffer, below)
+    size_t warm_size = 0;    // AIGearbox, step 17: its reserved range's bytes when it is a VMM mapping a warm copy can take down, else 0
+    size_t cold_size = 0;    // its bytes when made by cudaMalloc, counted in ggml_cuda_cold_bytes
+    bool down = false;       // its card memory let go, its content in warm_copy, its addresses kept
+    void * warm_copy = nullptr;
+    size_t warm_copy_n = 0;    // its bytes
+    std::vector<std::pair<size_t, size_t>> warm_parts;    // the parts of it the copy holds, each its offset and bytes, one after another
+    ggml_backend_buffer_t buffer = nullptr;
 
     ggml_backend_cuda_buffer_context(int device, void * dev_ptr, bool ram = false) :
         device(device), dev_ptr(dev_ptr),
@@ -1032,8 +1134,24 @@ struct ggml_backend_cuda_buffer_context {
     ~ggml_backend_cuda_buffer_context() {
         if (ram) {
             CUDA_CHECK(cudaFreeHost(dev_ptr));
+        } else if (warm_size) {
+#if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP)
+            {
+                std::lock_guard<std::mutex> lock(ggml_cuda_warm_mu);
+                ggml_cuda_warm_buffers.erase(std::remove(ggml_cuda_warm_buffers.begin(), ggml_cuda_warm_buffers.end(), this),
+                                             ggml_cuda_warm_buffers.end());
+            }
+            ggml_cuda_set_device(device);
+            if (!down) {
+                CU_CHECK(cuMemUnmap((CUdeviceptr) dev_ptr, warm_size));
+            }
+            CU_CHECK(cuMemAddressFree((CUdeviceptr) dev_ptr, warm_size));
+            ggml_cuda_warm_host_free(warm_copy, warm_copy_n);
+#endif
         } else {
             CUDA_CHECK(cudaFree(dev_ptr));
+            std::lock_guard<std::mutex> lock(ggml_cuda_warm_mu);
+            ggml_cuda_cold_bytes -= cold_size;
         }
     }
 };
@@ -1342,6 +1460,36 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
         return ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, size);
     }
 
+#if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP)
+    if (ggml_cuda_warm_asked(buft_ctx->device)) {
+        // AIGearbox, step 17: a VMM mapping, its addresses reserved apart from its memory, so a warm copy can let the memory go
+        const size_t gran = ggml_cuda_info().devices[buft_ctx->device].vmm_granularity;
+        const size_t warm_size = gran * ((size + gran - 1) / gran > 0 ? (size + gran - 1) / gran : 1);
+        CUdeviceptr va = 0;
+        CUresult cerr = cuMemAddressReserve(&va, warm_size, 0, 0, 0);
+        if (cerr == CUDA_SUCCESS) {
+            cerr = ggml_cuda_warm_map(va, warm_size, ggml_cuda_get_physical_device(buft_ctx->device));
+            if (cerr != CUDA_SUCCESS) {
+                (void)cuMemAddressFree(va, warm_size);
+            }
+        }
+        if (cerr != CUDA_SUCCESS) {
+            const char * msg = nullptr;
+            cuGetErrorString(cerr, &msg);
+            GGML_LOG_ERROR("%s: allocating %.2f MiB on device %d: cuMemCreate failed: %s\n", __func__, size / 1024.0 / 1024.0, buft_ctx->device,
+                           msg ? msg : "unknown");
+            return nullptr;
+        }
+        ggml_backend_cuda_buffer_context * ctx = new ggml_backend_cuda_buffer_context(buft_ctx->device, (void *) va);
+        ctx->warm_size = warm_size;
+        ggml_backend_buffer_t buffer = ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, size);
+        ctx->buffer = buffer;
+        std::lock_guard<std::mutex> lock(ggml_cuda_warm_mu);
+        ggml_cuda_warm_buffers.push_back(ctx);
+        return buffer;
+    }
+#endif
+
     void * dev_ptr;
     cudaError_t err = ggml_cuda_device_malloc(&dev_ptr, size, buft_ctx->device);
     if (err != cudaSuccess) {
@@ -1352,6 +1500,11 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
     }
 
     ggml_backend_cuda_buffer_context * ctx = new ggml_backend_cuda_buffer_context(buft_ctx->device, dev_ptr);
+    ctx->cold_size = size;
+    {
+        std::lock_guard<std::mutex> lock(ggml_cuda_warm_mu);
+        ggml_cuda_cold_bytes += size;
+    }
 
     return ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, size);
 }
@@ -4057,6 +4210,274 @@ void ggml_backend_cuda_get_device_memory(int device, size_t * free, size_t * tot
     *total /= share_count;
 }
 
+// AIGearbox (AIGEARBOX-FINAL step 17, Mosaic's warm copy): a model's card part down into the computer's ordinary memory and back up, through
+// two pinned chunks taking turns (the bus kept busy while the CPU moves the other; nothing more of the computer's memory pinned)
+#if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP)
+#define GGML_CUDA_WARM_CHUNK ((size_t) 128 << 20)
+static size_t ggml_cuda_warm_pool_bytes = 0;    // what the pools held when they went down, mapped again as they come up
+
+// the computer's memory for a copy, its own mapping (given back whole when it is freed); ⛔ no huge pages asked (found on headless:
+// with the system's cache full of the models' files, each 2 MiB page made the kernel compact memory, and the copy down took 18 s)
+static void * ggml_cuda_warm_host_alloc(size_t n) {
+#if defined(__linux__)
+    void * p = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return nullptr;
+    return p;
+#else
+    return malloc(n);
+#endif
+}
+
+static void ggml_cuda_warm_host_free(void * p, size_t n) {
+    if (!p) return;
+#if defined(__linux__)
+    munmap(p, n);
+#else
+    GGML_UNUSED(n);
+    free(p);
+#endif
+}
+
+// a chunk moved by the CPU's cores side by side (one core faults and copies about 2 GB/s; the bus takes 12)
+static void ggml_cuda_warm_memcpy(void * dst, const void * src, size_t n) {
+    static const int cores = std::max(1, std::min(8, (int) std::thread::hardware_concurrency()));
+    if (n < ((size_t) 8 << 20) || cores == 1) {
+        memcpy(dst, src, n);
+        return;
+    }
+    std::vector<std::thread> ts;
+    const size_t part = (n / (size_t) cores + 4095) & ~(size_t) 4095;
+    for (int i = 0; i < cores; i++) {
+        const size_t off = (size_t) i * part;
+        if (off >= n) break;
+        const size_t k = std::min(part, n - off);
+        ts.emplace_back([=]() { memcpy((char *) dst + off, (const char *) src + off, k); });
+    }
+    for (std::thread & t : ts) t.join();
+}
+
+struct ggml_cuda_warm_road {
+    char * chunk[2] = {nullptr, nullptr};
+    cudaEvent_t ev[2] = {nullptr, nullptr};
+    cudaStream_t st = nullptr;
+    bool used[2] = {false, false};
+
+    cudaError_t open() {
+        cudaError_t e = cudaHostAlloc((void **) &chunk[0], GGML_CUDA_WARM_CHUNK, cudaHostAllocPortable);
+        if (e == cudaSuccess) e = cudaHostAlloc((void **) &chunk[1], GGML_CUDA_WARM_CHUNK, cudaHostAllocPortable);
+        if (e == cudaSuccess) e = cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking);
+        if (e == cudaSuccess) e = cudaEventCreateWithFlags(&ev[0], cudaEventDisableTiming);
+        if (e == cudaSuccess) e = cudaEventCreateWithFlags(&ev[1], cudaEventDisableTiming);
+        return e;
+    }
+
+    ~ggml_cuda_warm_road() {
+        if (st) (void) cudaStreamSynchronize(st);
+        for (int i = 0; i < 2; i++) {
+            if (ev[i]) (void) cudaEventDestroy(ev[i]);
+            if (chunk[i]) (void) cudaFreeHost(chunk[i]);
+        }
+        if (st) (void) cudaStreamDestroy(st);
+    }
+
+    cudaError_t down(void * host, const void * card, size_t n) {
+        size_t prev_off = 0, prev_n = 0;
+        int prev = -1;
+        for (size_t off = 0, i = 0; off < n; off += GGML_CUDA_WARM_CHUNK, i ^= 1) {
+            const size_t k = std::min(GGML_CUDA_WARM_CHUNK, n - off);
+            cudaError_t e = cudaMemcpyAsync(chunk[i], (const char *) card + off, k, cudaMemcpyDeviceToHost, st);
+            if (e == cudaSuccess) e = cudaEventRecord(ev[i], st);
+            if (e == cudaSuccess && prev >= 0) {
+                e = cudaEventSynchronize(ev[prev]);
+                if (e == cudaSuccess) ggml_cuda_warm_memcpy((char *) host + prev_off, chunk[prev], prev_n);
+            }
+            if (e != cudaSuccess) return e;
+            prev = (int) i, prev_off = off, prev_n = k;
+        }
+        if (prev >= 0) {
+            const cudaError_t e = cudaEventSynchronize(ev[prev]);
+            if (e != cudaSuccess) return e;
+            ggml_cuda_warm_memcpy((char *) host + prev_off, chunk[prev], prev_n);
+        }
+        return cudaSuccess;
+    }
+
+    cudaError_t up(void * card, const void * host, size_t n) {
+        for (size_t off = 0, i = 0; off < n; off += GGML_CUDA_WARM_CHUNK, i ^= 1) {
+            const size_t k = std::min(GGML_CUDA_WARM_CHUNK, n - off);
+            if (used[i]) {
+                const cudaError_t e = cudaEventSynchronize(ev[i]);
+                if (e != cudaSuccess) return e;
+            }
+            ggml_cuda_warm_memcpy(chunk[i], (const char *) host + off, k);
+            cudaError_t e = cudaMemcpyAsync((char *) card + off, chunk[i], k, cudaMemcpyHostToDevice, st);
+            if (e == cudaSuccess) e = cudaEventRecord(ev[i], st);
+            if (e != cudaSuccess) return e;
+            used[i] = true;
+        }
+        return cudaStreamSynchronize(st);
+    }
+};
+#endif
+
+int ggml_backend_cuda_warm_down(ggml_backend_buffer_t const * refill, int n_refill, ggml_backend_buffer_t const * part_buf, const size_t * part_off,
+                                const size_t * part_len, int n_part, size_t * copied, size_t * let_go, size_t * kept, char * why, size_t why_len) {
+    *copied = 0, *let_go = 0, *kept = 0;
+#if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP)
+    std::lock_guard<std::mutex> lock(ggml_cuda_warm_mu);
+    *kept = ggml_cuda_cold_bytes;
+    if (ggml_cuda_warm_is_down) {
+        snprintf(why, why_len, "its card part is down already");
+        return -1;
+    }
+    if (ggml_cuda_warm_buffers.empty()) {
+        snprintf(why, why_len, "none of its card part was made to be taken down (no VMM mapping)");
+        return -1;
+    }
+    for (int d = 0; d < ggml_cuda_info().device_count; d++) {
+        ggml_cuda_set_device(d);
+        CUDA_CHECK(cudaDeviceSynchronize());
+    }
+    ggml_cuda_set_device(ggml_cuda_warm_buffers[0]->device);
+    // every copy first, only then anything let go: a fault leaves the model as it was
+    cudaError_t e;
+    {
+        ggml_cuda_warm_road road;
+        e = road.open();
+        for (ggml_backend_cuda_buffer_context * b : ggml_cuda_warm_buffers) {
+            if (e != cudaSuccess) break;
+            if (ggml_backend_buffer_get_usage(b->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE) continue;    // a pass's scratch: nothing kept there
+            bool again = false;    // its content the caller's to fill again as it comes up (a model's weights, from its file's mapping)
+            for (int i = 0; i < n_refill; i++) again |= refill[i] == b->buffer;
+            if (again) continue;
+            // its parts that matter, when the caller names them (a cache's blocks in use, its states), else all of it
+            b->warm_parts.clear();
+            bool named = false;
+            for (int i = 0; i < n_part; i++)
+                if (part_buf[i] == b->buffer) {
+                    named = true;
+                    if (part_len[i]) b->warm_parts.push_back({part_off[i], part_len[i]});
+                }
+            if (!named) b->warm_parts.push_back({0, ggml_backend_buffer_get_size(b->buffer)});
+            size_t n = 0;
+            for (const auto & p : b->warm_parts) n += p.second;
+            b->warm_copy = ggml_cuda_warm_host_alloc(n ? n : 1);
+            b->warm_copy_n = n ? n : 1;
+            if (!b->warm_copy) {
+                e = cudaErrorMemoryAllocation;
+                break;
+            }
+            size_t at = 0;
+            for (const auto & p : b->warm_parts) {
+                if (e == cudaSuccess) e = road.down((char *) b->warm_copy + at, (const char *) b->dev_ptr + p.first, p.second);
+                at += p.second;
+            }
+            *copied += n;
+        }
+    }
+    if (e != cudaSuccess) {
+        (void) cudaGetLastError();
+        for (ggml_backend_cuda_buffer_context * b : ggml_cuda_warm_buffers) {
+            ggml_cuda_warm_host_free(b->warm_copy, b->warm_copy_n);
+            b->warm_copy = nullptr, b->warm_copy_n = 0;
+        }
+        if (e == cudaErrorMemoryAllocation) snprintf(why, why_len, "the computer's memory has no room for its copy");
+        else snprintf(why, why_len, "its copy down failed: %s", cudaGetErrorString(e));
+        *copied = 0;
+        return -1;
+    }
+    for (ggml_backend_cuda_buffer_context * b : ggml_cuda_warm_buffers) {
+        ggml_cuda_set_device(b->device);
+        CU_CHECK(cuMemUnmap((CUdeviceptr) b->dev_ptr, b->warm_size));
+        b->down = true;
+        *let_go += b->warm_size;
+    }
+    ggml_cuda_warm_pool_bytes = 0;
+    for (ggml_cuda_pool_vmm * p : ggml_cuda_warm_pools) ggml_cuda_warm_pool_bytes += p->warm_down();
+    *let_go += ggml_cuda_warm_pool_bytes;
+    ggml_cuda_warm_is_down = true;
+    return 0;
+#else
+    GGML_UNUSED(refill), GGML_UNUSED(n_refill), GGML_UNUSED(part_buf), GGML_UNUSED(part_off), GGML_UNUSED(part_len), GGML_UNUSED(n_part);
+    snprintf(why, why_len, "this build has no CUDA VMM for a warm copy");
+    return -1;
+#endif
+}
+
+size_t ggml_backend_cuda_warm_need(void) {
+    size_t need = 0;
+#if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP)
+    std::lock_guard<std::mutex> lock(ggml_cuda_warm_mu);
+    if (!ggml_cuda_warm_is_down) return 0;
+    for (ggml_backend_cuda_buffer_context * b : ggml_cuda_warm_buffers) need += b->down ? b->warm_size : 0;
+    need += ggml_cuda_warm_pool_bytes;
+#endif
+    return need;
+}
+
+int ggml_backend_cuda_warm_up(void * const * dst, const void * const * src, const size_t * n_fill, int n, char * why, size_t why_len) {
+#if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP)
+    std::lock_guard<std::mutex> lock(ggml_cuda_warm_mu);
+    if (!ggml_cuda_warm_is_down) return 0;
+    // every buffer and pool mapped first: a card short of room leaves them all down, as they were
+    std::vector<ggml_backend_cuda_buffer_context *> mapped;
+    std::vector<ggml_cuda_pool_vmm *> pools_up;
+    CUresult err = CUDA_SUCCESS;
+    for (ggml_backend_cuda_buffer_context * b : ggml_cuda_warm_buffers) {
+        if (!b->down) continue;
+        ggml_cuda_set_device(b->device);
+        err = ggml_cuda_warm_map((CUdeviceptr) b->dev_ptr, b->warm_size, ggml_cuda_get_physical_device(b->device));
+        if (err != CUDA_SUCCESS) break;
+        mapped.push_back(b);
+    }
+    for (ggml_cuda_pool_vmm * p : ggml_cuda_warm_pools) {
+        if (err != CUDA_SUCCESS) break;
+        if (!p->warm_up()) {
+            err = CUDA_ERROR_OUT_OF_MEMORY;
+            break;
+        }
+        pools_up.push_back(p);
+    }
+    if (err != CUDA_SUCCESS) {
+        (void) cudaGetLastError();
+        for (ggml_backend_cuda_buffer_context * b : mapped) CU_CHECK(cuMemUnmap((CUdeviceptr) b->dev_ptr, b->warm_size));
+        for (ggml_cuda_pool_vmm * p : pools_up) (void) p->warm_down();
+        const char * msg = nullptr;
+        cuGetErrorString(err, &msg);
+        snprintf(why, why_len, "its card has no room for its part (%s)", msg ? msg : "out of memory");
+        return -1;
+    }
+    cudaError_t e;
+    {
+        ggml_cuda_warm_road road;
+        e = road.open();
+        for (ggml_backend_cuda_buffer_context * b : ggml_cuda_warm_buffers) {
+            b->down = false;
+            if (!b->warm_copy) continue;
+            size_t at = 0;
+            for (const auto & p : b->warm_parts) {
+                if (e == cudaSuccess) e = road.up((char *) b->dev_ptr + p.first, (const char *) b->warm_copy + at, p.second);
+                at += p.second;
+            }
+            ggml_cuda_warm_host_free(b->warm_copy, b->warm_copy_n);
+            b->warm_copy = nullptr, b->warm_copy_n = 0;
+        }
+        for (int i = 0; i < n && e == cudaSuccess; i++) e = road.up(dst[i], src[i], n_fill[i]);    // the caller's own, from where it keeps them
+    }
+    ggml_cuda_warm_is_down = false;
+    if (e != cudaSuccess) {
+        (void) cudaGetLastError();
+        snprintf(why, why_len, "its copy up failed: %s", cudaGetErrorString(e));
+        return -2;
+    }
+    return 0;
+#else
+    GGML_UNUSED(dst), GGML_UNUSED(src), GGML_UNUSED(n_fill), GGML_UNUSED(n);
+    snprintf(why, why_len, "this build has no CUDA VMM for a warm copy");
+    return -2;
+#endif
+}
+
 bool ggml_backend_cuda_register_host_buffer(void * buffer, size_t size) {
     if (!ggml_cuda_register_host_enabled()) {
         return false;
@@ -4995,6 +5416,15 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_ram_host_buffer_type") == 0) {    // AIGearbox, step 15 E4c
         return (void *)ggml_backend_cuda_ram_host_buffer_type;
+    }
+    if (strcmp(name, "ggml_backend_cuda_warm_down") == 0) {    // AIGearbox, step 17 (Mosaic's warm copy)
+        return (void *)ggml_backend_cuda_warm_down;
+    }
+    if (strcmp(name, "ggml_backend_cuda_warm_need") == 0) {
+        return (void *)ggml_backend_cuda_warm_need;
+    }
+    if (strcmp(name, "ggml_backend_cuda_warm_up") == 0) {
+        return (void *)ggml_backend_cuda_warm_up;
     }
     return nullptr;
 }

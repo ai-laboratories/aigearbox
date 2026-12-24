@@ -234,6 +234,8 @@ struct ag_sched {
     int32_t *all_ids;
     float *gram_logits;
     int mtp;
+    int loop;
+    int loop_drafts;
     int mtp_ahead;
     float mtp_floor;
 };
@@ -343,6 +345,9 @@ ag_sched *ag_sched_new(ag_model *m, ag_session *s) {
     q->state_size = ag_session_slot_state_size(s);
     for (int k = 0; k < q->n_slots; k++) { q->slots[k].kept = malloc(sizeof(int32_t)); q->slots[k].t_last = -1; }
     q->mtp = ag_model_has_mtp(m) && !getenv("AG_NO_MTP_DRAFT");
+    q->loop = !q->mtp && ag_model_has_draft(m);
+    q->loop_drafts = getenv("AG_LOOP_DRAFTS") ? atoi(getenv("AG_LOOP_DRAFTS")) : AG_MTP_DRAFT_MOST;
+    if (q->loop_drafts < 1 || q->loop_drafts > AG_MTP_DRAFT_MOST) q->loop_drafts = AG_MTP_DRAFT_MOST;
     q->mtp_ahead = getenv("AG_MTP_DRAFTS") ? atoi(getenv("AG_MTP_DRAFTS")) : AG_MTP_DRAFT_MOST;
     if (q->mtp_ahead < 1 || q->mtp_ahead > AG_MTP_DRAFT_MOST) q->mtp_ahead = AG_MTP_DRAFT_MOST;
     q->mtp_floor = m->place.n_layers_experts_in_memory > 0 ? 0.7f : 0.0f;
@@ -551,9 +556,10 @@ static void mtp_after(ag_sched *q, const ag_split *sp, const int32_t *ptok, int 
         }
         (void)ptok;
         int32_t guess = -1;
-        if (ag_session_pass_mtp_at(q->s, sp->seqs[k], n, row0, next, &guess, why, sizeof(why)) != 0) {
-            fprintf(stderr, "aigearbox: the MTP layer stopped: %s\n", why);
-            q->mtp = 0;
+        if ((q->loop ? ag_session_pass_draft(q->s, sp->seqs[k], n, next, &guess, why, sizeof(why))
+                     : ag_session_pass_mtp_at(q->s, sp->seqs[k], n, row0, next, &guess, why, sizeof(why))) != 0) {
+            fprintf(stderr, "aigearbox: the %s stopped: %s\n", q->loop ? "model's draft at one loop" : "MTP layer", why);
+            q->mtp = q->loop = 0;
             return;
         }
         if (sl->state != SLOT_WRITING || guess < 0) continue;
@@ -561,6 +567,20 @@ static void mtp_after(ag_sched *q, const ag_split *sp, const int32_t *ptok, int 
         sl->draft[0] = guess, sl->n_draft = 1;
         int at_work = 0;
         for (int j = 0; j < q->n_slots; j++) at_work += q->slots[j].state != SLOT_FREE;
+        if (q->loop) {
+            int more = q->loop_drafts - 1;
+            if (sl->written + more + 1 >= sl->n_predict) more = sl->n_predict - sl->written - 2;
+            if (at_work == 1 && more > 0) {
+                const int got = ag_session_draft_ahead(q->s, sp->seqs[k], guess, more, sl->draft + 1, why, sizeof(why));
+                if (got < 0) {
+                    fprintf(stderr, "aigearbox: the model's draft at one loop stopped: %s\n", why);
+                    q->loop = 0, sl->n_draft = 0;
+                    return;
+                }
+                sl->n_draft = 1 + got;
+            }
+            continue;
+        }
         for (int d = 1; at_work == 1 && sl->all_stood && d < q->mtp_ahead && sl->written + d + 1 < sl->n_predict; d++) {
             int32_t g = -1;
             if (ag_session_pass_mtp_ahead(q->s, sp->seqs[k], d - 1, sl->draft[d - 1], &g, why, sizeof(why)) != 0 || g < 0) break;
@@ -1359,7 +1379,7 @@ int ag_sched_step(ag_sched *q, char *why, size_t why_len) {
     int at_work = 0, spec_k = -1;
     for (int k = 0; k < q->n_slots; k++)
         if (q->slots[k].state != SLOT_FREE) at_work++, spec_k = q->slots[k].state == SLOT_WRITING ? k : spec_k;
-    if (!q->mtp || at_work != 1 || spec_k < 0 || q->slots[spec_k].n_draft < 1) spec_k = -1;
+    if (!(q->mtp || q->loop) || at_work != 1 || spec_k < 0 || q->slots[spec_k].n_draft < 1) spec_k = -1;
     int spec_n = 0;
     int *bslot = malloc(sizeof(int) * (size_t)cap), n = 0;
     int32_t *btok = malloc(sizeof(int32_t) * (size_t)cap);
@@ -1570,7 +1590,7 @@ int ag_sched_step(ag_sched *q, char *why, size_t why_len) {
                 }
             }
             if (rc == 0 && check && check_keep < spec_n && ag_session_check_keep(q->s, spec_k, spec_n, check_keep, why, why_len) != 0) rc = -1;
-            if (rc == 0 && q->mtp) mtp_after(q, &sp[p], ptok, check ? check_keep : 0);
+            if (rc == 0 && (q->mtp || q->loop)) mtp_after(q, &sp[p], ptok, check ? check_keep : 0);
         }
         free(ptok), free(outs);
         free(sp), free(order);

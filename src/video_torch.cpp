@@ -76,8 +76,8 @@ static std::unique_ptr<Loader> part_open(agt_ltx *l, const std::string &name, st
         const size_t in_ram = agt_ram_now() - ram0;
         l->ram_left = in_ram >= l->ram_left ? 0 : l->ram_left - in_ram;
         if (in_ram)
-            fprintf(stderr, "aigearbox: LTX-Video's %s holds its %.2f GiB of weights in the computer's memory, the card reading them there "
-                            "(ruling 31)\n", name.c_str(), static_cast<double>(in_ram) / (1u << 30));
+            fprintf(stderr, "aigearbox: LTX-Video's %s holds its %.2f GiB of weights in the computer's memory, the card reading them there"
+                            "\n", name.c_str(), static_cast<double>(in_ram) / (1u << 30));
     }
     const std::map<std::string, weight_t> names = map_read(l->code + "/" + name + ".json");
     c10::IValue made;

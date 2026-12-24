@@ -94,6 +94,9 @@ struct srv {
     int looked;
     int no_evict;
     int exact;
+    ag_supervisor *warm;
+    size_t warm_bytes;
+    ag_worker_config warm_cfg;
     srv_t *next;
 };
 
@@ -112,6 +115,7 @@ struct server {
     volatile int home_soon;
     double wait_jobs, wait_runs;
     double turn_s;
+    int warm;
 };
 
 static volatile sig_atomic_t g_stop = 0;
@@ -337,6 +341,78 @@ static int enter(srv_t *S, char *why, size_t why_len) {
     return 0;
 }
 
+#define WARM_MARGIN ((size_t)4 << 30)
+
+static size_t memory_free_now(void) {
+    size_t total = 0, avail = 0;
+    return ag_memory(&total, &avail) == 0 ? avail : 0;
+}
+
+static int warm_kind(const srv_t *O) {
+    return O->sv && !O->testing && !O->hears && !O->speaks && !O->paints && !O->composes && !O->films && !O->separates && !O->lipsyncs &&
+           ag_supervisor_chat(O->sv) != NULL;
+}
+
+static int warm_fits(server_t *SV, const srv_t *O, const srv_t *S) {
+    if (!SV->warm || !SV->mosaic || !warm_kind(O)) return 0;
+    const ag_place *p = ag_supervisor_place(O->sv);
+    const size_t held = p->card_held > p->card_bytes ? p->card_held : p->card_bytes, copy = held > p->card_weights ? held - p->card_weights : held;
+    const size_t avail = memory_free_now(), need = (S && S->e.size > 0 ? (size_t)S->e.size : 0) + WARM_MARGIN;
+    return avail > copy && avail - copy >= need;
+}
+
+static void drop_warm_locked(srv_t *S, const char *because) {
+    ag_supervisor *w = S->warm;
+    if (!w) return;
+    const size_t bytes = S->warm_bytes;
+    S->warm = NULL, S->warm_bytes = 0;
+    pthread_mutex_unlock(&S->mu);
+    ag_supervisor_stop(w);
+    fprintf(stderr, "aigearbox: Mosaic: %s's warm copy let go (%.2f GiB of the computer's memory): %s\n", S->id, bytes / (double)(1 << 30), because);
+    pthread_mutex_lock(&S->mu);
+}
+
+static void drop_all_warm(server_t *SV, const srv_t *except, const char *because) {
+    pthread_mutex_lock(&SV->mu);
+    for (srv_t *o = SV->models; o; o = o->next) {
+        if (o == except) continue;
+        pthread_mutex_lock(&o->mu);
+        drop_warm_locked(o, because);
+        pthread_mutex_unlock(&o->mu);
+    }
+    pthread_mutex_unlock(&SV->mu);
+}
+
+static void warm_make_room(server_t *SV, const srv_t *S) {
+    int any = 0;
+    pthread_mutex_lock(&SV->mu);
+    for (srv_t *o = SV->models; o; o = o->next) any |= o != S && o->warm != NULL;
+    pthread_mutex_unlock(&SV->mu);
+    if (!any) return;
+    const size_t need = (S->e.size > 0 ? (size_t)S->e.size : 0) + WARM_MARGIN;
+    if (memory_free_now() >= need) return;
+    char because[400];
+    snprintf(because, sizeof(because), "%s needs the computer's memory it held", S->id);
+    drop_all_warm(SV, S, because);
+}
+
+static const char *work_apart(const ag_worker_config *a, const ag_worker_config *b) {
+    if (strcmp(a->model, b->model)) return "its file";
+    if (a->n_ctx != b->n_ctx) return "its window";
+    if ((a->n_slots > 0 ? a->n_slots : 1) != (b->n_slots > 0 ? b->n_slots : 1)) return "its slots";
+    if ((a->cache_bits ? a->cache_bits : 8) != (b->cache_bits ? b->cache_bits : 8)) return "its cache's bits";
+    if (a->loops != b->loops || a->self_spec != b->self_spec) return "its loops";
+    if (a->card != b->card || a->card_sms != b->card_sms) return "its card";
+    static _Thread_local char said[96];
+    if (a->placement != b->placement) { snprintf(said, sizeof(said), "its placement, %d then and %d now", (int)a->placement, (int)b->placement); return said; }
+    if (a->ram_ok != b->ram_ok) { snprintf(said, sizeof(said), "its weights in memory allowed, %d then and %d now", a->ram_ok, b->ram_ok); return said; }
+    if (strcmp(a->mmproj, b->mmproj) || strcmp(a->mtp, b->mtp)) return "its parts";
+    if (strcmp(a->cpu_cores, b->cpu_cores)) return "its cores";
+    return NULL;
+}
+
+static void do_warm_locked(srv_t *S);
+
 static void do_unload_locked(srv_t *S) {
     ag_supervisor *sv = S->sv;
     S->sv = NULL;
@@ -348,6 +424,33 @@ static void do_unload_locked(srv_t *S) {
     ag_supervisor_stop(sv);
     fprintf(stderr, "aigearbox: the model %s unloaded, as asked\n", S->id);
     pthread_mutex_lock(&S->mu);
+    S->leaving = 0, S->owed = 0, S->gone_ns = now_ns();
+    __atomic_add_fetch(&S->SV->moves, 1, __ATOMIC_SEQ_CST);
+    pthread_cond_broadcast(&S->cv);
+}
+
+static void do_warm_locked(srv_t *S) {
+    ag_supervisor *sv = S->sv;
+    S->sv = NULL;
+    S->state = ST_UNLOADED;
+    S->want_unload = S->ending = 0;
+    S->leaving = 1;
+    __atomic_add_fetch(&S->SV->moves, 1, __ATOMIC_SEQ_CST);
+    pthread_mutex_unlock(&S->mu);
+    size_t copied = 0, let_go = 0, kept = 0;
+    double secs = 0;
+    char why[600];
+    const int rc = ag_supervisor_down(sv, &copied, &let_go, &kept, &secs, why, sizeof(why));
+    if (rc == 0)
+        fprintf(stderr, "aigearbox: Mosaic: %s kept warm: %.2f GiB of its card part copied down into the computer's memory in %.1f s, %.2f GiB "
+                        "of the card let go%s\n", S->id, copied / (double)(1 << 30), secs, let_go / (double)(1 << 30),
+                kept ? ", some of it could not be taken" : "");
+    else {
+        ag_supervisor_stop(sv);
+        fprintf(stderr, "aigearbox: the model %s unloaded, as asked (it could not be kept warm: %s)\n", S->id, why);
+    }
+    pthread_mutex_lock(&S->mu);
+    if (rc == 0) S->warm = sv, S->warm_bytes = copied, S->warm_cfg = S->cfg.worker;
     S->leaving = 0, S->owed = 0, S->gone_ns = now_ns();
     __atomic_add_fetch(&S->SV->moves, 1, __ATOMIC_SEQ_CST);
     pthread_cond_broadcast(&S->cv);
@@ -1480,8 +1583,9 @@ static void requests_door(server_t *SV, ag_http_res *res) {
     pthread_mutex_lock(&SV->mu);
     for (srv_t *S = SV->models; S; S = S->next) {
         pthread_mutex_lock(&S->mu);
-        if (S->state == ST_READY || S->state == ST_PLACING || S->active > 0 || S->waiting > 0) {
-            const char *st = S->state == ST_READY ? "on the card" : S->state == ST_PLACING ? "being placed" : S->state == ST_UNLOADED ? "off the card" : "refused";
+        if (S->state == ST_READY || S->state == ST_PLACING || S->active > 0 || S->waiting > 0 || S->warm) {
+            const char *st = S->state == ST_READY ? "on the card" : S->state == ST_PLACING ? "being placed" : S->warm ? "kept warm"
+                           : S->state == ST_UNLOADED ? "off the card" : "refused";
             jv *m = jv_map(a);
             jv_set(a, m, "model", jv_str(a, S->id, strlen(S->id)));
             jv_set(a, m, "state", jv_str(a, st, strlen(st)));
@@ -2405,6 +2509,7 @@ static int unload_call(srv_t *S, const jv *r, int chat, ag_http_res *res) {
         S->want_unload = 1;
         if (S->active == 0) do_unload_locked(S);
     }
+    drop_warm_locked(S, "it was unloaded");
     pthread_mutex_unlock(&S->mu);
     keep_off(S->SV, S->e.name);
     jarena *a = jarena_new();
@@ -2632,6 +2737,7 @@ static srv_t *model_for(server_t *SV, const char *name) {
         if (e.n_ctx > 0) S->cfg.worker.n_ctx = e.n_ctx;
         S->cfg.worker.cache_bits = e.cache_bits;
         S->cfg.worker.loops = e.loops;
+        S->cfg.worker.self_spec = e.self_spec;
         if (e.threads > 0) S->cfg.worker.n_threads = e.threads;
         snprintf(S->cfg.worker.cpu_cores, sizeof(S->cfg.worker.cpu_cores), "%s", e.cpu_cores);
         if (e.card_sms > 0) S->cfg.worker.card_sms = e.card_sms;
@@ -2719,6 +2825,7 @@ static void unload_named(server_t *SV, const char *name) {
             S->want_unload = 1;
             if (S->active == 0) do_unload_locked(S);
         }
+        drop_warm_locked(S, "it was unloaded");
         pthread_mutex_unlock(&S->mu);
     }
     pthread_mutex_unlock(&SV->mu);
@@ -3085,6 +3192,7 @@ static void mosaic_memory_extra(server_t *SV, const srv_t *except, char out[32])
         if (o == except) continue;
         pthread_mutex_lock(&o->mu);
         if (o->state == ST_READY && o->sv) sum += ag_supervisor_place(o->sv)->memory_bytes;
+        if (o->warm) sum += o->warm_bytes + ag_supervisor_place(o->warm)->memory_bytes;
         pthread_mutex_unlock(&o->mu);
     }
     pthread_mutex_unlock(&SV->mu);
@@ -3157,7 +3265,7 @@ static const char *placement_word(ag_placement p) { return p == AG_PLACE_CARD ? 
 
 typedef struct {
     ag_worker_config w;
-    int set_ctx, set_slots, set_card, set_threads, set_sms, set_place, set_cores, set_bits, set_loops;
+    int set_ctx, set_slots, set_card, set_threads, set_sms, set_place, set_cores, set_bits, set_loops, set_spec;
 } asked_t;
 
 static int asked_of(const jv *r, asked_t *q, char *why, size_t why_len) {
@@ -3171,6 +3279,11 @@ static int asked_of(const jv *r, asked_t *q, char *why, size_t why_len) {
     if (num_of(jv_get(r, "loops"), &v)) {
         if (v < 1 || v > 16 || v != (int)v) { snprintf(why, why_len, "loops is a whole number from 1 (a looped model's family says its most)"); return 400; }
         q->w.loops = (int)v, q->set_loops = 1;
+    }
+    const jv *sspec = jv_get(r, "self_speculation");
+    if (sspec) {
+        if (sspec->t != J_BOOL) { snprintf(why, why_len, "self_speculation is true or false"); return 400; }
+        q->w.self_spec = sspec->u.b, q->set_spec = 1;
     }
     if (num_of(jv_get(r, "slots"), &v)) q->w.n_slots = (int)v, q->set_slots = 1;
     if (num_of(jv_get(r, "card"), &v)) q->w.card = (int)v, q->set_card = 1;
@@ -3189,7 +3302,7 @@ static int asked_of(const jv *r, asked_t *q, char *why, size_t why_len) {
     if (n_cards_asked > 1 || is_str(shard)) {
         const int have = ag_card_count();
         if (have < 2) snprintf(why, why_len, "sharding a model across cards needs two or more cards; this machine has %d", have < 0 ? 0 : have);
-        else snprintf(why, why_len, "sharding a model across cards (ruling 12) is not built yet; this machine has %d cards", have);
+        else snprintf(why, why_len, "sharding a model across cards is not built yet; this machine has %d cards", have);
         return have < 2 ? 400 : 501;
     }
     if (n_cards_asked == 1 && num_of(cards->u.l.a[0], &v)) q->w.card = (int)v, q->set_card = 1;
@@ -3207,6 +3320,7 @@ static int place_asked(srv_t *S, const asked_t *q, char *why, size_t why_len) {
         DIFF(q->set_ctx && q->w.n_ctx != c->n_ctx, "%scontext %d", k ? ", " : "", c->n_ctx);
         DIFF(q->set_bits && q->w.cache_bits != (c->cache_bits == 16 ? 16 : 8), "%sa cache of %d bits", k ? ", " : "", c->cache_bits == 16 ? 16 : 8);
         DIFF(q->set_loops && q->w.loops != (c->loops ? c->loops : 2), "%s%d loops", k ? ", " : "", c->loops ? c->loops : 2);
+        DIFF(q->set_spec && q->w.self_spec != c->self_spec, "%sself-speculation %s", k ? ", " : "", c->self_spec ? "on" : "off");
         DIFF(q->set_slots && (q->w.n_slots ? q->w.n_slots : 1) != (c->n_slots ? c->n_slots : 1), "%s%d slots", k ? ", " : "", c->n_slots ? c->n_slots : 1);
         DIFF(q->set_place && q->w.placement != c->placement, "%splaced %s", k ? ", " : "", placement_word(c->placement));
         DIFF(q->set_card && q->w.card != c->card, "%scard %d", k ? ", " : "", c->card);
@@ -3223,6 +3337,7 @@ static int place_asked(srv_t *S, const asked_t *q, char *why, size_t why_len) {
     if (q->set_ctx) c->n_ctx = q->w.n_ctx;
     if (q->set_bits) c->cache_bits = q->w.cache_bits;
     if (q->set_loops) c->loops = q->w.loops;
+    if (q->set_spec) c->self_spec = q->w.self_spec;
     if (q->set_slots) c->n_slots = q->w.n_slots;
     if (q->set_place) c->placement = q->w.placement;
     if (q->set_card) c->card = q->w.card;
@@ -3252,6 +3367,7 @@ static jv *placed_json(jarena *a, srv_t *S) {
     jv_set(a, o, "context_size", jv_int(a, p->n_ctx));
     jv_set(a, o, "cache_bits", jv_int(a, c->cache_bits == 16 ? 16 : 8));
     if (c->loops > 0) jv_set(a, o, "loops", jv_int(a, c->loops));
+    if (c->self_spec) jv_set(a, o, "self_speculation", jv_bool(1));
     jv_set(a, o, "slots", jv_int(a, ag_supervisor_slots(S->sv)));
     jv_set(a, o, "placement", jv_str(a, placement_word(c->placement), strlen(placement_word(c->placement))));
     jv_set(a, o, "card", jv_int(a, c->card));
@@ -3501,7 +3617,23 @@ static void mosaic_door(server_t *SV, const ag_http_req *req, ag_http_res *res, 
     if (post) {
         jv *r = body_of(a, req);
         const jv *on = r ? jv_get(r, "on") : NULL, *wj = r ? jv_get(r, "wait_after_jobs_s") : NULL, *wr = r ? jv_get(r, "wait_after_runs_s") : NULL,
-                 *wt = r ? jv_get(r, "turn_s") : NULL;
+                 *wt = r ? jv_get(r, "turn_s") : NULL, *ww = r ? jv_get(r, "warm") : NULL;
+        if (ww && ww->t != J_BOOL) { send_error(res, 400, "warm is true or false: a thinking model kept warm as it steps off", "invalid_request_error"); jarena_free(a); return; }
+        if (ww && !SV->cfg.models[0]) { send_error(res, 400, "this server has no models folder to keep the warm copy's switch in (--models)", "invalid_request_error"); jarena_free(a); return; }
+        if (ww) {
+            char kp[4200];
+            snprintf(kp, sizeof(kp), "%s/aigearbox.mosaic-warm", SV->cfg.models);
+            if (ww->u.b) unlink(kp);
+            else {
+                FILE *f = fopen(kp, "w");
+                if (!f) { send_error(res, 500, "the warm copy's switch could not be kept in the models folder", "server_error"); jarena_free(a); return; }
+                fputs("off\n", f);
+                fclose(f);
+            }
+            SV->warm = ww->u.b;
+            fprintf(stderr, "aigearbox: Mosaic's warm copy turned %s\n", ww->u.b ? "on" : "off");
+            if (!ww->u.b) drop_all_warm(SV, NULL, "the warm copy was turned off");
+        }
         double vj = SV->wait_jobs, vr = SV->wait_runs, vt = SV->turn_s;
         if (wt && (!num_of(wt, &vt) || vt < 1 || vt > 3600)) {
             send_error(res, 400, "turn_s is seconds, 1 to 3600: how long a model waits for another's turn to end", "invalid_request_error");
@@ -3524,7 +3656,7 @@ static void mosaic_door(server_t *SV, const ag_http_req *req, ag_http_res *res, 
             SV->wait_jobs = vj, SV->wait_runs = vr, SV->turn_s = vt;
             fprintf(stderr, "aigearbox: Mosaic's home comes back %g s after a picture, a film or music, %g s after speech, hearing or a check\n", vj, vr);
         }
-        if (!on && (wj || wr || wt)) goto said;
+        if (!on && (wj || wr || wt || ww)) goto said;
         if (!on || on->t != J_BOOL) { send_error(res, 400, "the request names no \"on\" (true or false)", "invalid_request_error"); jarena_free(a); return; }
         char mp[4200];
         snprintf(mp, sizeof(mp), "%s/aigearbox.mosaic", SV->cfg.models);
@@ -3543,6 +3675,7 @@ static void mosaic_door(server_t *SV, const ag_http_req *req, ag_http_res *res, 
         }
         SV->mosaic = on->u.b;
         fprintf(stderr, "aigearbox: Mosaic turned %s\n", on->u.b ? "on" : "off");
+        if (!on->u.b) drop_all_warm(SV, NULL, "Mosaic was turned off");
     }
 said:;
     jv *o = jv_map(a);
@@ -3550,6 +3683,23 @@ said:;
     jv_set(a, o, "wait_after_jobs_s", jv_float(a, SV->wait_jobs));
     jv_set(a, o, "wait_after_runs_s", jv_float(a, SV->wait_runs));
     jv_set(a, o, "turn_s", jv_float(a, SV->turn_s));
+    jv_set(a, o, "warm", jv_bool(SV->warm));
+    {
+        jv *kept = jv_list(a);
+        pthread_mutex_lock(&SV->mu);
+        for (srv_t *m = SV->models; m; m = m->next) {
+            pthread_mutex_lock(&m->mu);
+            if (m->warm) {
+                jv *one = jv_map(a);
+                jv_set(a, one, "model", jv_str(a, m->id, strlen(m->id)));
+                jv_set(a, one, "memory_bytes", jv_int(a, (long long)m->warm_bytes));
+                jv_push(a, kept, one);
+            }
+            pthread_mutex_unlock(&m->mu);
+        }
+        pthread_mutex_unlock(&SV->mu);
+        jv_set(a, o, "kept_warm", kept);
+    }
     {
         jv *now = jv_list(a);
         pthread_mutex_lock(&SV->mu);
@@ -6255,6 +6405,7 @@ static void test_unload(srv_t *S) {
         pthread_mutex_lock(&S->mu);
     }
     if (S->state == ST_READY) do_unload_locked(S);
+    drop_warm_locked(S, "it is tested");
     pthread_mutex_unlock(&S->mu);
 }
 
@@ -6293,6 +6444,8 @@ static void test_keep(server_t *SV, srv_t *S, jarena *a, size_t held, int own_ct
     jv_set(a, c, "cache_bits", jv_int(a, w->cache_bits == 16 ? 16 : 8));
     if (w->loops > 0) jv_set(a, c, "loops", jv_int(a, w->loops));
     else jv_del(c, "loops");
+    if (w->self_spec) jv_set(a, c, "self_speculation", jv_bool(1));
+    else jv_del(c, "self_speculation");
     jv_set(a, c, "placement", jv_str(a, placement_word(w->placement), strlen(placement_word(w->placement))));
     jv_set(a, c, "keep", jv_bool(1));
     if (held) jv_set(a, c, "card_bytes", jv_int(a, (long long)held));
@@ -6949,7 +7102,8 @@ static int mosaic_free(server_t *SV, srv_t *S) {
     if (pick->state == ST_READY) {
         fprintf(stderr, "aigearbox: Mosaic: %s steps off the card for %s, which waited %.1f s%s\n", pick->id, S->id, (now - S->line_ns) / 1e9,
                 over ? "" : ": its turn was due");
-        do_unload_locked(pick);
+        if (warm_fits(SV, pick, S)) do_warm_locked(pick);
+        else do_unload_locked(pick);
     }
     pthread_mutex_unlock(&pick->mu);
     return 1;
@@ -6981,8 +7135,46 @@ static ag_supervisor *place_on(server_t *SV, srv_t *S, size_t *short_bytes, char
         pthread_mutex_unlock(&SV->mu);
         if (going) usleep(20000);
     }
+    ag_supervisor *sv = NULL;
+    pthread_mutex_lock(&S->mu);
+    ag_supervisor *warm = S->warm;
+    S->warm = NULL;
+    const size_t warm_bytes = S->warm_bytes;
+    const ag_worker_config warm_cfg = S->warm_cfg;
+    S->warm_bytes = 0;
+    pthread_mutex_unlock(&S->mu);
+    const char *apart = warm ? work_apart(&warm_cfg, &S->cfg.worker) : NULL;
+    if (warm && apart) {
+        ag_supervisor_stop(warm);
+        fprintf(stderr, "aigearbox: Mosaic: %s's warm copy let go: it is asked with other settings now (%s)\n", S->id, apart);
+        warm = NULL;
+    }
+    if (warm) {
+        size_t sb = 0;
+        double secs = 0;
+        char wwhy[600];
+        const int rc = ag_supervisor_up(warm, owed, &sb, &secs, wwhy, sizeof(wwhy));
+        if (rc == 0) {
+            sv = warm;
+            fprintf(stderr, "aigearbox: Mosaic: %s back on the card from its warm copy in %.1f s (%.2f GiB copied up)\n", S->id, secs,
+                    warm_bytes / (double)(1 << 30));
+        } else if (rc == 1) {
+            pthread_mutex_lock(&S->mu);
+            S->warm = warm, S->warm_bytes = warm_bytes;
+            pthread_mutex_unlock(&S->mu);
+            *short_bytes = sb;
+            snprintf(why, why_len, "%s", wwhy);
+            __atomic_add_fetch(&SV->moves, 1, __ATOMIC_SEQ_CST);
+            pthread_mutex_unlock(&SV->place_mu);
+            return NULL;
+        } else {
+            ag_supervisor_stop(warm);
+            fprintf(stderr, "aigearbox: Mosaic: %s's warm copy could not come back (%s): placed anew\n", S->id, wwhy);
+        }
+    }
+    if (!sv) warm_make_room(SV, S);
     S->cfg.worker.card_promised = owed;
-    ag_supervisor *sv = ag_supervisor_start2(&S->cfg.worker, short_bytes, why, why_len);
+    if (!sv) sv = ag_supervisor_start2(&S->cfg.worker, short_bytes, why, why_len);
     for (int same = 0; !sv && *short_bytes && same < 2 && now_ns() - gone < 5000000000LL;) {
         const size_t was = *short_bytes;
         usleep(250000);
@@ -7177,6 +7369,14 @@ int ag_serve(const ag_serve_config *cfg) {
             }
             fclose(wf);
         }
+        SV->warm = 1;
+        snprintf(mp, sizeof(mp), "%s/aigearbox.mosaic-warm", cfg->models);
+        FILE *kf = cfg->models[0] ? fopen(mp, "r") : NULL;
+        if (kf) {
+            char line[32] = "";
+            if (fgets(line, sizeof(line), kf) && !strncmp(line, "off", 3)) SV->warm = 0;
+            fclose(kf);
+        }
         if (cfg->mosaic) SV->mosaic = 1;
         if (cfg->mosaic_home[0]) snprintf(SV->mosaic_home, sizeof(SV->mosaic_home), "%s", cfg->mosaic_home);
         if (SV->mosaic) fprintf(stderr, "aigearbox: Mosaic is on: every model on this card, swapping as they are needed%s%s\n",
@@ -7249,10 +7449,11 @@ int ag_serve(const ag_serve_config *cfg) {
     for (srv_t *S = SV->models; S; S = S->next) {
         pthread_mutex_lock(&S->mu);
         while (S->state == ST_PLACING) pthread_cond_wait(&S->cv, &S->mu);
-        ag_supervisor *sv = S->sv;
-        S->sv = NULL;
+        ag_supervisor *sv = S->sv, *warm = S->warm;
+        S->sv = S->warm = NULL;
         pthread_mutex_unlock(&S->mu);
         if (sv) ag_supervisor_stop(sv);
+        if (warm) ag_supervisor_stop(warm);
     }
     pthread_mutex_unlock(&SV->mu);
     ag_library_close(SV->lib);

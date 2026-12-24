@@ -25,11 +25,11 @@
 #define AG_KV_PAD 256
 #define AG_BATCH 2048
 #define AG_CHECKPOINT_MIN_STEP 8192
-static size_t card_room(void) {
+size_t ag_card_room(void) {
     const char *e = getenv("AG_CARD_ROOM_MIB");
     return e && *e ? (size_t)atol(e) << 20 : (size_t)256 << 20;
 }
-#define AG_CARD_ROOM card_room()
+#define AG_CARD_ROOM ag_card_room()
 #define GiB(x) ((double)(x) / (1 << 30))
 
 size_t ag_check_card_extra = 0;
@@ -501,6 +501,7 @@ void ag_model_close(ag_model *m) {
     if (!m) return;
     ag_vocab_free(m->vocab);
     if (m->card_weights) ggml_backend_buffer_free(m->card_weights);
+    free(m->refill_t), free(m->refill_src);
     if (m->memory_weights) ggml_backend_buffer_free(m->memory_weights);
     if (m->ram_weights) ggml_backend_buffer_free(m->ram_weights);
     if (m->experts_ram) ggml_backend_buffer_free(m->experts_ram);
@@ -542,6 +543,33 @@ int ag_model_add_mtp(ag_model *m, const char *path, char *why, size_t why_len) {
 
 const char *ag_model_family(const ag_model *m) { return m->arch; }
 int ag_model_has_mtp(const ag_model *m) { return m->mtp != NULL; }
+int ag_model_has_draft(const ag_model *m) { return m->draft_from > 0; }
+
+int ag_session_warm_parts(const ag_session *s, size_t *off, size_t *len, int most) {
+    if (!s->state_buf || !s->state_ctx) return 0;
+    const char *base = (const char *)ggml_backend_buffer_get_base(s->state_buf);
+    const int nl = s->m->hp.n_layer;
+    int n = 0;
+    for (struct ggml_tensor *t = ggml_get_first_tensor(s->state_ctx); t; t = ggml_get_next_tensor(s->state_ctx, t)) {
+        if (t->buffer != s->state_buf || !t->data) continue;
+        int kv = 0, scratch = t == s->draft_keep;
+        for (int il = 0; il < nl && !kv && !scratch; il++) {
+            kv = (s->k && t == s->k[il]) || (s->v && t == s->v[il]);
+            scratch = (s->ssm_snap && t == s->ssm_snap[il]) || (s->conv_snap && t == s->conv_snap[il]);
+        }
+        if (scratch) continue;
+        const size_t o = (size_t)((const char *)t->data - base);
+        const int pool = kv && ggml_n_dims(t) == 2 && t->ne[1] == s->n_cells && s->block_used;
+        for (int b = 0; b < (pool ? s->n_blocks : 1); b++) {
+            if (pool && !s->block_used[b]) continue;
+            const size_t po = pool ? o + (size_t)b * AG_BLOCK * t->nb[1] : o, pl = pool ? (size_t)AG_BLOCK * t->nb[1] : ggml_nbytes(t);
+            if (n > 0 && off[n - 1] + len[n - 1] == po) len[n - 1] += pl;
+            else if (n >= most) return -1;
+            else off[n] = po, len[n] = pl, n++;
+        }
+    }
+    return n;
+}
 int ag_model_n_vocab(const ag_model *m) { return m->hp.n_vocab; }
 
 int ag_model_eos(const ag_model *m) {
@@ -879,6 +907,8 @@ int ag_model_place(ag_model *m, ag_place *pl, char *why, size_t why_len) {
     struct ggml_tallocr ta = ggml_tallocr_new(buf), tr = {0};
     if (ram_buf) tr = ggml_tallocr_new(ram_buf);
     size_t ti = 0;
+    free(m->refill_t), free(m->refill_src);
+    m->refill_t = malloc(sizeof(*m->refill_t) * (n_t ? n_t : 1)), m->refill_src = malloc(sizeof(*m->refill_src) * (n_t ? n_t : 1)), m->n_refill = 0;
     for (struct ggml_tensor *t = ggml_get_first_tensor(m->meta); t; t = ggml_get_next_tensor(m->meta, t), ti++) {
         int home = tensor_home(m, t);
         if (home == -1 || home == HOME_MAPPED || (home >= 0 && home < n_mem)) continue;
@@ -893,6 +923,7 @@ int ag_model_place(ag_model *m, ag_place *pl, char *why, size_t why_len) {
             goto refuse;
         }
         ggml_backend_tensor_set(t, src, 0, ggml_nbytes(t));
+        if (!to_ram[ti] && m->refill_t && m->refill_src) m->refill_t[m->n_refill] = t, m->refill_src[m->n_refill++] = src;
     }
     free(to_ram);
     ggml_backend_buffer_t exp_ram = NULL;
@@ -1001,8 +1032,8 @@ int ag_model_place(ag_model *m, ag_place *pl, char *why, size_t why_len) {
     pl->card_free = card_free;
     m->place = *pl;
     if (ram_taken)
-        fprintf(stderr, "aigearbox: %.2f GiB of the model's weights are held in the computer's memory, the card reading them there (ruling "
-                        "31): slower, as the card has no room for them\n", GiB(ram_taken));
+        fprintf(stderr, "aigearbox: %.2f GiB of the model's weights are held in the computer's memory, the card reading them there: "
+                        "slower, as the card has no room for them\n", GiB(ram_taken));
     return 0;
 refuse:
     free(experts);
@@ -1827,25 +1858,27 @@ static int one_pass_ex(ag_session *s, const int32_t *tokens, const float *embd, 
     p.mtp = s->mtp_next;
     p.hid_row0 = p.mtp ? s->mtp_row0 : 0;
     p.mtp_chain = p.mtp && s->mtp_chain;
-    p.snap = !p.mtp && n_seqs == 1 && s->check_next == nst ? s->check_next : 0;
+    p.draft = s->draft_next;
+    p.snap = !p.mtp && !p.draft && n_seqs == 1 && s->check_next == nst ? s->check_next : 0;
     if (p.snap && tokens)
         for (int i = 0; i < nst; i++) s->check_tok[i] = tokens[i];
-    s->mtp_next = 0, s->check_next = 0;
+    s->mtp_next = 0, s->check_next = 0, s->draft_next = 0;
     p.hidden_on = s->hidden_to != NULL;
     p.fam_shape = m->fam->shape ? m->fam->shape(s, &p) : 0;
-    if (p.mtp && !s->mtp_sched) {
+    const int alt = p.mtp || p.draft;
+    if (alt && !s->mtp_sched) {
         ggml_backend_t backends[2] = {m->card, m->cpu};
         ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(m->card_dev);
         ggml_backend_buffer_type_t bufts[2] = {ggml_backend_get_default_buffer_type(m->card), host ? host : ggml_backend_cpu_buffer_type()};
         s->mtp_sched = ggml_backend_sched_new(backends, bufts, 2, AG_GRAPH_NODES, false, true);
         s->mtp_meta = malloc(graph_meta_size());
     }
-    ggml_backend_sched_t sched = p.mtp ? s->mtp_sched : s->sched;
-    struct ggml_context **gc = p.mtp ? &s->mtp_g_ctx : &s->g_ctx;
-    struct ggml_cgraph **ggf = p.mtp ? &s->mtp_g_gf : &s->g_gf;
-    ag_pass *gp = p.mtp ? &s->mtp_g_pass : &s->g_pass;
-    int *gok = p.mtp ? &s->mtp_g_ok : &s->g_ok;
-    void *meta = p.mtp ? s->mtp_meta : s->meta;
+    ggml_backend_sched_t sched = alt ? s->mtp_sched : s->sched;
+    struct ggml_context **gc = alt ? &s->mtp_g_ctx : &s->g_ctx;
+    struct ggml_cgraph **ggf = alt ? &s->mtp_g_gf : &s->g_gf;
+    ag_pass *gp = alt ? &s->mtp_g_pass : &s->g_pass;
+    int *gok = alt ? &s->mtp_g_ok : &s->g_ok;
+    void *meta = alt ? s->mtp_meta : s->meta;
     if (outs && n_outs > 0) p.n_out = n_outs;
     if (n_outs < 0) p.n_out = 0;
     p.n_cand = n_cand;
@@ -1862,7 +1895,7 @@ static int one_pass_ex(ag_session *s, const int32_t *tokens, const float *embd, 
     struct ggml_cgraph *gf;
     const ag_pass *g = gp;
     if (*gok && g->n == p.n && g->n_seqs == p.n_seqs && g->n_seq_tokens == p.n_seq_tokens && g->n_kv == p.n_kv &&
-        g->n_kv_rows == p.n_kv_rows && g->n_kv_rows_swa == p.n_kv_rows_swa && g->n_kv_swa == p.n_kv_swa && g->kv_off == p.kv_off && g->swa_off == p.swa_off && g->n_out == p.n_out && g->n_cand == p.n_cand && g->mtp == p.mtp &&
+        g->n_kv_rows == p.n_kv_rows && g->n_kv_rows_swa == p.n_kv_rows_swa && g->n_kv_swa == p.n_kv_swa && g->kv_off == p.kv_off && g->swa_off == p.swa_off && g->n_out == p.n_out && g->n_cand == p.n_cand && g->mtp == p.mtp && g->draft == p.draft &&
         g->seq_run == p.seq_run && g->embd_in == p.embd_in && g->n_slice_out == p.n_slice_out && g->fam_shape == p.fam_shape && g->hidden_on == p.hidden_on && g->snap == p.snap && g->hid_row0 == p.hid_row0 && g->mtp_chain == p.mtp_chain && !getenv("AG_NO_GRAPH_REUSE")) {
         const int *keep_seqs = p.seqs;
         p = *g;
@@ -2082,7 +2115,7 @@ static int one_pass_ex(ag_session *s, const int32_t *tokens, const float *embd, 
         for (size_t i = 0; i < (size_t)m->hp.n_vocab * (size_t)p.n_out; i += 64) h = (h ^ b[i]) * 1099511628211ULL;
         if (hf) { fwrite(&h, sizeof(h), 1, hf); if (++n_hashed % 64 == 0) fflush(hf); }
     }
-    if (!p.mtp)
+    if (!p.mtp && !p.draft)
         for (int q = 0; q < n_seqs; q++) s->past[seqs[q]] += nst;
     return 0;
 }
@@ -2193,7 +2226,69 @@ int ag_session_pass_mtp_ahead(ag_session *s, int slot, int k, int32_t token, int
     return rc;
 }
 
-void ag_session_check_next(ag_session *s, int n) { s->check_next = s->m->mtp && n > 1 && n <= AG_SNAP_MOST ? n : 0; }
+void ag_session_check_next(ag_session *s, int n) { s->check_next = (s->m->mtp || s->m->draft_from) && n > 1 && n <= AG_SNAP_MOST ? n : 0; }
+
+int ag_session_pass_draft(ag_session *s, int slot, int n, const int32_t *next, int32_t *best, char *why, size_t why_len) {
+    if (!s->m->draft_from) { ag_say(why, why_len, "the model has no draft of its own"); return -1; }
+    if (slot < 0 || slot >= s->n_slots || n < 1 || n > s->ubatch || n > s->past[slot]) {
+        ag_say(why, why_len, "a draft pass of %d places for slot %d is not one this session takes", n, slot);
+        return -1;
+    }
+    const int seqs[1] = {slot}, outs[1] = {n - 1};
+    float val;
+    s->past[slot] -= n;
+    s->draft_next = 1;
+    const int rc = pass_checks(s, seqs, 1, n, next, why, why_len) != 0 ? -1 : one_pass(s, next, seqs, 1, n, outs, 1, NULL, 1, best, &val, why, why_len);
+    s->draft_next = 0;
+    s->past[slot] += n;
+    return rc;
+}
+
+static int draft_states(ag_session *s, int slot, int back) {
+    const int nl = s->m->hp.n_layer;
+    struct ggml_init_params ip = {ggml_tensor_overhead() * (size_t)(6 * nl + 8) + ggml_graph_overhead(), NULL, true};
+    struct ggml_context *c = ggml_init(ip);
+    struct ggml_cgraph *gf = ggml_new_graph(c);
+    size_t off = 0;
+    for (int il = s->m->draft_from; il < nl; il++) {
+        struct ggml_tensor *rows[2] = {s->ssm[il], s->conv[il]};
+        for (int r = 0; r < 2; r++) {
+            if (!rows[r]) continue;
+            const int64_t sz = rows[r]->ne[0];
+            struct ggml_tensor *a = ggml_view_1d(c, rows[r], sz, (size_t)slot * rows[r]->nb[1]);
+            struct ggml_tensor *b = ggml_view_1d(c, s->draft_keep, sz, off);
+            off += ggml_row_size(s->draft_keep->type, sz);
+            ggml_backend_view_init(a);
+            ggml_backend_view_init(b);
+            struct ggml_tensor *cp = back ? ggml_cpy(c, b, a) : ggml_cpy(c, a, b);
+            ggml_backend_view_init(cp);
+            ggml_build_forward_expand(gf, cp);
+        }
+    }
+    const enum ggml_status st = ggml_backend_graph_compute(s->m->card, gf);
+    ggml_free(c);
+    return st == GGML_STATUS_SUCCESS ? 0 : -1;
+}
+
+int ag_session_draft_ahead(ag_session *s, int slot, int32_t first, int n, int32_t *out, char *why, size_t why_len) {
+    if (!s->m->draft_from || !s->draft_keep || n < 1 || n + 1 > AG_SNAP_MOST || slot < 0 || slot >= s->n_slots) return 0;
+    if (draft_states(s, slot, 0) != 0) { ag_say(why, why_len, "the draft's states could not be kept"); return -1; }
+    const int past0 = s->past[slot], seqs[1] = {slot}, outs[1] = {0};
+    int made = 0, rc = 0;
+    int32_t tok = first;
+    for (int i = 0; i < n && rc == 0; i++) {
+        float val;
+        int32_t best = -1;
+        s->past[slot] = past0 + i;
+        s->draft_next = 1;
+        rc = one_pass(s, &tok, seqs, 1, 1, outs, 1, NULL, 1, &best, &val, why, why_len);
+        s->draft_next = 0;
+        if (rc == 0 && best >= 0) out[made++] = tok = best;
+    }
+    s->past[slot] = past0;
+    if (draft_states(s, slot, 1) != 0) { ag_say(why, why_len, "the draft's states could not be put back"); return -1; }
+    return made;
+}
 
 int ag_session_check_keep(ag_session *s, int slot, int n, int keep, char *why, size_t why_len) {
     if (keep >= n) return 0;
@@ -2209,11 +2304,12 @@ int ag_session_check_keep(ag_session *s, int slot, int n, int keep, char *why, s
         if (!s->ssm_snap[il] || !s->conv_snap[il]) continue;
         struct ggml_tensor *st = s->ssm[il], *sn = s->ssm_snap[il];
         const int64_t sz = st->ne[0];
-        struct ggml_tensor *a = ggml_view_1d(c, sn, sz, (size_t)(n - keep) * ggml_row_size(sn->type, sz));
+        struct ggml_tensor *a = ggml_view_1d(c, sn, sz, (size_t)(n - keep) * (size_t)(s->snap_steps > 0 ? s->snap_steps : 1) * ggml_row_size(sn->type, sz));
         struct ggml_tensor *b = ggml_view_1d(c, st, sz, (size_t)slot * st->nb[1]);
         struct ggml_tensor *cw = s->conv[il], *cs = s->conv_snap[il];
         const ag_hparams *hp = &s->m->hp;
-        const int64_t ch = 2 * (int64_t)hp->ssm_d_state * hp->ssm_n_group + hp->ssm_d_inner, w = hp->ssm_d_conv - 1, span = w + n;
+        const int64_t ch = s->snap_conv_ch ? s->snap_conv_ch : 2 * (int64_t)hp->ssm_d_state * hp->ssm_n_group + hp->ssm_d_inner, w = hp->ssm_d_conv - 1,
+                      span = w + n;
         struct ggml_tensor *ca = ggml_view_2d(c, cs, w, ch, ggml_row_size(cs->type, span), ggml_row_size(cs->type, keep));
         struct ggml_tensor *cb = ggml_view_2d(c, cw, w, ch, ggml_row_size(cw->type, w), (size_t)slot * cw->nb[1]);
         struct ggml_tensor *vs[4] = {a, b, ca, cb};

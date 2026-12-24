@@ -1,7 +1,7 @@
 # Commands
 
 Every command of `aigearbox`, as `aigearbox help <command>` prints it. The commands that talk to a model ask the server at
-`AIGEARBOX_HOST`, else `http://127.0.0.1:8080` (start one with `aigearbox serve`).
+`AIGEARBOX_HOST`, else `http://127.0.0.1:3067` (start one with `aigearbox serve`).
 
 ## Talk to a model
 
@@ -192,10 +192,10 @@ Example: `aigearbox tool image prompt="a lighthouse at dawn"`
 ### `mosaic`
 
 ```
-aigearbox mosaic | mosaic on [--home <model>] | mosaic off | mosaic wait <after jobs s> <after runs s>
+aigearbox mosaic | mosaic on [--home <model>] | mosaic off | mosaic wait <after jobs s> <after runs s> | mosaic warm on|off
 ```
 
-Mosaic (experimental): every position on one card, as many models loaded as fit and the rest swapping in when asked; the thinking model comes back after.
+Mosaic (experimental): every position on one card, as many models loaded as fit and the rest swapping in when asked; the thinking model comes back after. A thinking model stepping off is kept warm, its card part in the computer's memory, while the memory holds it beside the working model (warm off: unloaded).
 Example: `aigearbox mosaic on`
 
 ## Make things
@@ -345,8 +345,8 @@ Example: `aigearbox settings qwen3.5:9b --from ollama`
 aigearbox serve [<model.gguf>] [--models DIR] [--placement card|memory|nvme] [--ctx N] [--slots N] [--threads N] [--card N] [--host ADDR] [--port N] [--mosaic on|off] [--mosaic-home <model>] [--outputs DIR]
 ```
 
-Start the server: OpenAI's doors (/v1/chat/completions, /v1/embeddings, /v1/audio, /v1/images) and the engine's own (/aigearbox), on port 8080.
-Example: `aigearbox serve --models ~/models --port 8080`
+Start the server: OpenAI's doors (/v1/chat/completions, /v1/embeddings, /v1/audio, /v1/images) and the engine's own (/aigearbox), on port 3067.
+Example: `aigearbox serve --models ~/models --port 3067`
 
 ### `version`
 

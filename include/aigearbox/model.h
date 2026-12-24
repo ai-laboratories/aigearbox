@@ -76,6 +76,7 @@ typedef struct ag_place {
     size_t card_short;
     char card_bus[32];
     size_t ram_bytes;
+    size_t card_weights;
     size_t card_held;
     int on_nvme;
 } ag_place;
@@ -133,6 +134,10 @@ void ag_session_check_next(ag_session *s, int n);
 int ag_session_pass_mtp_ahead(ag_session *s, int slot, int k, int32_t token, int32_t *best, char *why, size_t why_len);
 int ag_session_check_keep(ag_session *s, int slot, int n, int keep, char *why, size_t why_len);
 int ag_model_has_mtp(const ag_model *m);
+int ag_model_has_draft(const ag_model *m);
+int ag_session_pass_draft(ag_session *s, int slot, int n, const int32_t *next, int32_t *best, char *why, size_t why_len);
+int ag_session_draft_ahead(ag_session *s, int slot, int32_t first, int n, int32_t *out, char *why, size_t why_len);
+int ag_session_warm_parts(const ag_session *s, size_t *off, size_t *len, int most);
 
 typedef struct ag_split {
     int s0, n_seqs, n_seq_tokens;

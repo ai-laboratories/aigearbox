@@ -27,8 +27,8 @@ static const struct { const char *name, *words; int runs; } POSITIONS[] = {
     {"main", "thinking", 1}, {"internal", "thinking about the thinking", 1}, {"vision", "reading pictures", 1},
     {"classifier", "the Decision Model (checking policies)", 1}, {"stt", "hearing speech", 1}, {"tts", "speaking", 1},
     {"image", "making pictures", 1}, {"video", "making videos", 1}, {"music", "making music", 1},
-    {"lipsync", "making a speaker's lips follow the words (ruling 50)", 1},
-    {"separating", "separating a song into its parts (your own position, ruling 42)", 1}};
+    {"lipsync", "making a speaker's lips follow the words", 1},
+    {"separating", "separating a song into its parts (your own position)", 1}};
 
 static int g_nvme;
 #define MAX_FITS 5

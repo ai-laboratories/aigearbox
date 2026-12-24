@@ -256,11 +256,17 @@ sequenceDiagram
   retried once with 1 GiB more.
 - **Multi-model positions**: with Mosaic on, a position can hold several models, each with its own description and tool.
 - **Never during a test**: the home model is not brought back in the middle of a fit test.
+- **Warm copy**: a language model stepping off keeps its worker. Its GPU buffers are CUDA VMM mappings, so their memory is released
+  with every address kept: its KV cache blocks in use and its recurrent states go to RAM, its weights are refilled from the file's
+  mapping on return, and its tensors, kept graphs and captured CUDA graphs are untouched. Only while RAM holds the copy beside the
+  incoming model's files and work; otherwise it is unloaded as before. Measured on an RTX 3060: Qwen 4 35B-A3B (experts in RAM) back
+  in 1.3 to 3.1 s instead of 41 s; Qwen3.5 9B back in 1.2 s, an image job's own time unchanged.
 - Measured with Qwen3.5 9B and LTX-Video, three chats and two films at once: a chat's second answer in 2.3 s and 0.4 s, down
   from 68.6 s and 68.8 s without Mosaic.
 
-Controls: `POST /aigearbox/mosaic` with `on`, `home`, `wait_after_jobs_s`, `wait_after_runs_s` (0 to 300 s) and `turn_s`;
-`aigearbox mosaic on --home <model>`, `aigearbox mosaic wait <jobs> <runs>`; `serve --mosaic on` or `AIGEARBOX_MOSAIC=1`.
+Controls: `POST /aigearbox/mosaic` with `on`, `home`, `wait_after_jobs_s`, `wait_after_runs_s` (0 to 300 s), `turn_s` and `warm`
+(on by default); `aigearbox mosaic on --home <model>`, `aigearbox mosaic wait <jobs> <runs>`, `aigearbox mosaic warm on|off`;
+`serve --mosaic on` or `AIGEARBOX_MOSAIC=1`.
 
 ## Performance
 
@@ -283,6 +289,14 @@ NVIDIA Dory2.0 4B (Q4_K_M, 65,536 tokens read whole, then 128 written), by loops
 
 Dory2.0 is verified against llama.cpp pull request #32766 (the commit NVIDIA's model card pins) on NVIDIA's BF16 weights: token for
 token at 1, 2 and 4 loops. Its Q4_K_M and Q8_0 are made by `aigearbox quantize`, byte for byte the files `llama-quantize` writes.
+
+Self-speculative decoding (NVIDIA's `loop_draft`: the model drafts three tokens at one loop, its own caches, and checks them at its
+loops in one pass) is a load setting, `"self_speculation": true`, off by default. Measured (65,010 tokens read, then greedy):
+
+| Loops | Prefill 65K off / on | Decode at 65K off / on | Decode at 2K off / on | Drafts accepted |
+|---|---|---|---|---|
+| 2 | 1,231 / 692 | 37.9 / 27.8 | 60.7 / 49.4 | 64 to 77% |
+| 4 | 756 / 512 | 23.0 / 22.3 | 37.5 / 44.8 | 67 to 90% |
 
 A model's context window is worked out, then tested: the largest the GPU holds beside the model (the KV cache's bytes per token in
 the room left), at most a tenth over the window estimated to be read whole in three minutes; a read that passes three minutes is
@@ -321,6 +335,48 @@ Which models fit this machine, and a check of any model before it is downloaded:
 <p align="center"><img src="docs/assets/console-suggest.png" alt="aigearbox suggest" width="760" /></p>
 <p align="center"><img src="docs/assets/console-check.png" alt="aigearbox check" width="760" /></p>
 
+## Install
+
+One command installs the engine as a service on `127.0.0.1:3067` (OpenAI-compatible API at `http://127.0.0.1:3067/v1`), with an
+`aigearbox` command beside it. It needs an NVIDIA graphics card with its driver, 580 or newer.
+
+**Linux** (Docker or Podman, NVIDIA's container toolkit and the engine's image, installed as needed):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ai-laboratories/aigearbox/main/install.sh | sh
+```
+
+**Windows** (in PowerShell; WSL2 turned on, the same engine in a Linux of its own, reached from Windows at the same address):
+
+```powershell
+irm https://raw.githubusercontent.com/ai-laboratories/aigearbox/main/install.ps1 | iex
+```
+
+Then:
+
+```bash
+aigearbox suggest main                                           # the models that fit this machine
+aigearbox pull hf ai-laboratories/Dory2.0-4B-GGUF:Q4_K_M
+aigearbox licence accept hf.co/ai-laboratories/Dory2.0-4B-GGUF:Q4_K_M
+aigearbox run hf.co/ai-laboratories/Dory2.0-4B-GGUF:Q4_K_M
+```
+
+To remove it: `curl -fsSL .../install.sh | sh -s -- --uninstall` (its models kept; `--purge` removes them too), or on Windows
+`& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ai-laboratories/aigearbox/main/install.ps1))) -Uninstall`.
+
+### Docker Compose
+
+The image is published at `ghcr.io/ai-laboratories/aigearbox` (CUDA 13, `sm_86` and `sm_89` kernels and the PyTorch families
+included); it needs the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
+
+```bash
+docker compose up -d                                             # this repository's docker-compose.yml: 127.0.0.1:3067, models in a volume
+docker compose exec aigearbox /opt/aigearbox/aigearbox suggest main
+```
+
+Without Compose: `docker run -d --gpus all -p 127.0.0.1:3067:3067 -v aigearbox-models:/models ghcr.io/ai-laboratories/aigearbox:latest`;
+with Podman, `--device nvidia.com/gpu=all` in place of `--gpus all`.
+
 ## Quick start
 
 ```bash
@@ -348,7 +404,7 @@ Any OpenAI client, with a model name or a position:
 ```python
 from openai import OpenAI
 
-client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
+client = OpenAI(base_url="http://127.0.0.1:3067/v1", api_key="none")
 reply = client.chat.completions.create(model="main", messages=[{"role": "user", "content": "Hello"}])
 print(reply.choices[0].message.content)
 ```

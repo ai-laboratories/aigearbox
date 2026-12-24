@@ -81,7 +81,7 @@ int ag_cli_cards(int argc, char **argv) {
         printf("], \"memory\": {\"total\": %zu, \"available\": %zu}, \"cpus\": %ld}\n", have_mem ? mt : 0, have_mem ? ma : 0, cpus);
         return 0;
     }
-    if (!n) printf("no card: the engine runs a model on a card, never the CPU alone (ruling 14)\n");
+    if (!n) printf("no card: the engine runs a model on a card, never the CPU alone\n");
     for (int i = 0; i < n && i < 16; i++)
         printf("card %d: %s (%s), %.2f GiB of which %.2f free, compute %d.%d, %d SMs (shared in steps of %d), CUDA driver %s\n", i,
                cards[i].description, cards[i].name, GiB(cards[i].memory_total), GiB(cards[i].memory_free), cards[i].compute_major,
@@ -286,7 +286,7 @@ int ag_cli_options(int argc, char **argv) {
         else if (cards[c].sms)
             printf("  its own share of the card's %d SMs (card_sms: N in its settings), in steps of %d\n", cards[c].sms, cards[c].sm_step);
     }
-    const char *shard = n >= 2 ? "two or more cards: sharding a model across them is ruling 12's, not built yet"
+    const char *shard = n >= 2 ? "two or more cards: sharding a model across them is not built yet"
                                : "one card: no sharding across cards (it needs two or more)";
     if (a.json) {
         printf("], \"cpu_cores\": %ld, \"sharding\": ", cpus);

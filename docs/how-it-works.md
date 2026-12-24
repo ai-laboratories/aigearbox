@@ -75,5 +75,5 @@ cuBLAS and NCCL, PyTorch 2.7.1's libraries with NVIDIA's CUDA 12.6 ones, and FFm
 models folder:
 
 ```bash
-podman run --device nvidia.com/gpu=all -p 127.0.0.1:8080:8080 -v ~/models:/models <image>
+podman run --device nvidia.com/gpu=all -p 127.0.0.1:3067:3067 -v ~/models:/models <image>
 ```

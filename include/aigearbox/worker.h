@@ -25,6 +25,7 @@ typedef struct ag_worker_config {
     int card, n_ctx, n_threads, n_slots;
     int cache_bits;
     int loops;
+    int self_spec;
     int keep_split, n_layers_experts_in_memory;
     char cpu_cores[256];
     int card_sms;
@@ -50,6 +51,10 @@ typedef void (*ag_on_end)(int why, const char *words, void *ud);
 
 ag_supervisor *ag_supervisor_start(const ag_worker_config *cfg, char *why, size_t why_len);
 ag_supervisor *ag_supervisor_start2(const ag_worker_config *cfg, size_t *card_short, char *why, size_t why_len);
+
+int ag_supervisor_down(ag_supervisor *sv, size_t *copied, size_t *let_go, size_t *kept, double *secs, char *why, size_t why_len);
+int ag_supervisor_up(ag_supervisor *sv, size_t promised, size_t *short_bytes, double *secs, char *why, size_t why_len);
+const ag_worker_config *ag_supervisor_config(const ag_supervisor *sv);
 
 const ag_model *ag_supervisor_model(const ag_supervisor *sv);
 const ag_chat *ag_supervisor_chat(const ag_supervisor *sv);

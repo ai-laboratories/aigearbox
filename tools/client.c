@@ -74,7 +74,7 @@ static size_t on_data(char *p, size_t sz, size_t nm, void *ud) {
 
 static const char *host(void) {
     const char *h = getenv("AIGEARBOX_HOST");
-    return h && *h ? h : "http://127.0.0.1:8080";
+    return h && *h ? h : "http://127.0.0.1:3067";
 }
 
 static long ask(const char *method, const char *path, const char *body, line_cb cb, void *ud, buf_t *out) {
@@ -813,6 +813,17 @@ static int cmd_mosaic(int argc, char **argv) {
         jarena_free(a);
         return rc;
     }
+    if (say && !strcmp(say, "warm")) {
+        if (argc != 4 || (strcmp(argv[3], "on") != 0 && strcmp(argv[3], "off") != 0)) { fprintf(stderr, "usage: aigearbox mosaic warm on|off\n"); return 2; }
+        jarena *a = jarena_new();
+        jv *q = jv_map(a), *v;
+        jv_set(a, q, "warm", jv_bool(!strcmp(argv[3], "on")));
+        const int rc = ask_json(a, "POST", "/aigearbox/mosaic", dump(a, q), &v);
+        if (!rc) printf(!strcmp(argv[3], "on") ? "a thinking model stepping off is kept warm while the computer's memory holds it beside the working model\n"
+                                               : "a thinking model stepping off is unloaded, its warm copies let go\n");
+        jarena_free(a);
+        return rc;
+    }
     if (say && !strcmp(say, "turn")) {
         char *e = NULL;
         const double t = argc == 4 ? strtod(argv[3], &e) : 0;
@@ -825,7 +836,7 @@ static int cmd_mosaic(int argc, char **argv) {
         jarena_free(a);
         return rc;
     }
-    if (say && strcmp(say, "on") != 0 && strcmp(say, "off") != 0) { fprintf(stderr, "usage: aigearbox mosaic | mosaic on [--home <model>] | mosaic off | mosaic wait <jobs s> <runs s> | mosaic turn <s>\n"); return 2; }
+    if (say && strcmp(say, "on") != 0 && strcmp(say, "off") != 0) { fprintf(stderr, "usage: aigearbox mosaic | mosaic on [--home <model>] | mosaic off | mosaic wait <jobs s> <runs s> | mosaic turn <s> | mosaic warm on|off\n"); return 2; }
     for (int i = 3; i < argc; i++) {
         if (!strcmp(argv[i], "--home") && i + 1 < argc) home = argv[++i];
         else { fprintf(stderr, "usage: aigearbox mosaic | mosaic on [--home <model>] | mosaic off\n"); return 2; }
@@ -853,6 +864,15 @@ static int cmd_mosaic(int argc, char **argv) {
         if (wj && wr)
             printf("home comes back %g s after a picture, a film or music, %g s after speech, hearing or a check\n",
                    wj->t == J_INT ? (double)wj->u.i : wj->u.f, wr->t == J_INT ? (double)wr->u.i : wr->u.f);
+        const jv *ww = jv_get(v, "warm"), *kept = jv_get(v, "kept_warm");
+        if (ww && ww->t == J_BOOL)
+            printf("warm copy %s: a thinking model stepping off is %s\n", ww->u.b ? "on" : "off",
+                   ww->u.b ? "kept warm, its card part in the computer's memory while it holds it beside the working model" : "unloaded");
+        for (size_t i = 0; kept && kept->t == J_LIST && i < kept->u.l.n; i++) {
+            const jv *m = jv_get(kept->u.l.a[i], "model"), *b = jv_get(kept->u.l.a[i], "memory_bytes");
+            if (m && m->t == J_STR)
+                printf("  %.*s kept warm, %.2f GiB of the computer's memory\n", (int)m->u.s.n, m->u.s.s, b && b->t == J_INT ? b->u.i / 1073741824.0 : 0.0);
+        }
     }
     jarena_free(a);
     return rc;

@@ -112,6 +112,7 @@ typedef struct ag_pass {
     int mtp;
     int hid_row0;
     int mtp_chain;
+    int draft;
     int snap;
     int n_kv_rows_swa, n_kv_swa;
     struct ggml_tensor *kv_rows_swa, *mask_swa, *kv_idxs_swa;
@@ -197,7 +198,13 @@ struct ag_model {
     struct ggml_context *mtp_ctx;
     ggml_backend_buffer_t mtp_buf;
     ggml_backend_buffer_t mtp_mem_buf;
+    int draft_from;
+    int n_refill;
+    struct ggml_tensor **refill_t;
+    const void **refill_src;
 };
+
+size_t ag_card_room(void);
 
 struct ag_session {
     ag_model *m;
@@ -233,6 +240,10 @@ struct ag_session {
     int mtp_next;
     int mtp_row0;
     int mtp_chain;
+    int draft_next;
+    struct ggml_tensor *draft_keep;
+    int snap_steps;
+    int64_t snap_conv_ch;
     struct ggml_tensor *mtp_hid;
     int check_next;
     struct ggml_tensor **ssm_snap, **conv_snap;

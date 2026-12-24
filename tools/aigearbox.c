@@ -125,7 +125,7 @@ int main(int argc, char **argv) {
     const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
     c.worker.n_threads = cpus > 1 ? (int)((cpus + 1) / 2) : 1;
     snprintf(c.host, sizeof(c.host), "0.0.0.0");
-    c.port = 8080;
+    c.port = 3067;
     for (int i = first; i < argc; i++) {
         const char *k = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!v) return usage();

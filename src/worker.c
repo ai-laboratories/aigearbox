@@ -107,6 +107,7 @@ typedef struct {
     ag_clef *clef;
     struct joint_req { long rid; int32_t *ids, *order; int n, n_media; ag_media *media; struct joint_req *next; } *joints;
     ag_vision *vis;
+    int down, busy;
 } wctx_t;
 
 static void w_on_id(int request, int32_t id, int done, void *ud) {
@@ -172,6 +173,86 @@ static void media_free(ag_media *media, int n_media) {
         if (media[i].snd) { ag_sound_piece_free(media[i].snd); free(media[i].snd); }
     }
     free(media);
+}
+
+static long long mono_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+typedef int (*warm_down_t)(ggml_backend_buffer_t const *, int, ggml_backend_buffer_t const *, const size_t *, const size_t *, int, size_t *,
+                           size_t *, size_t *, char *, size_t);
+#define WARM_PARTS_MOST 8192
+typedef size_t (*warm_need_t)(void);
+typedef int (*warm_up_t)(void *const *, const void *const *, const size_t *, int, char *, size_t);
+static void *warm_call(const ag_model *m, const char *name) {
+    ggml_backend_reg_t reg = m && m->card_dev ? ggml_backend_dev_backend_reg(m->card_dev) : NULL;
+    return reg ? ggml_backend_reg_get_proc_address(reg, name) : NULL;
+}
+
+static int warm_command(wctx_t *w, int down, size_t promised) {
+    char line[700], why[512] = "";
+    const long long t0 = mono_ms();
+    int k = 0;
+    const warm_down_t warm_down = (warm_down_t)warm_call(w->s->m, "ggml_backend_cuda_warm_down");
+    const warm_need_t warm_need = (warm_need_t)warm_call(w->s->m, "ggml_backend_cuda_warm_need");
+    const warm_up_t warm_up = (warm_up_t)warm_call(w->s->m, "ggml_backend_cuda_warm_up");
+    if (!warm_down || !warm_need || !warm_up) {
+        k = snprintf(line, sizeof(line), down ? "downfail its card's backend has no warm copy\n" : "upfail its card's backend has no warm copy\n");
+    } else if (down) {
+        size_t copied = 0, let_go = 0, kept = 0;
+        if (ag_card_on_wsl()) snprintf(why, sizeof(why), "on WSL2 the card's free room is not known well enough to bring it back up");
+        else if (w->busy > 0) snprintf(why, sizeof(why), "it has requests not yet ended");
+        else {
+            ggml_backend_buffer_t refill[1] = {w->s->m->card_weights};
+            const int nr = w->s->m->n_refill > 0 && w->s->m->card_weights ? 1 : 0;
+            size_t *po = malloc(sizeof(size_t) * WARM_PARTS_MOST), *pl = malloc(sizeof(size_t) * WARM_PARTS_MOST);
+            ggml_backend_buffer_t *pb = malloc(sizeof(*pb) * WARM_PARTS_MOST);
+            int np = po && pl && pb ? ag_session_warm_parts(w->s, po, pl, WARM_PARTS_MOST) : -1;
+            if (np == 0) po[0] = 0, pl[0] = 0, np = 1;
+            for (int i = 0; i < np; i++) pb[i] = w->s->state_buf;
+            if (warm_down(refill, nr, pb, po, pl, np > 0 ? np : 0, &copied, &let_go, &kept, why, sizeof(why)) == 0) w->down = 1;
+            free(po), free(pl), free(pb);
+        }
+        if (w->down) k = snprintf(line, sizeof(line), "down %zu %zu %zu %lld\n", copied, let_go, kept, mono_ms() - t0);
+        else k = snprintf(line, sizeof(line), "downfail %s\n", why);
+    } else if (!w->down) {
+        k = snprintf(line, sizeof(line), "up 0\n");
+    } else {
+        ag_model *m = w->s->m;
+        size_t card_free = 0, total = 0;
+        ggml_backend_dev_memory(m->card_dev, &card_free, &total);
+        const size_t need = warm_need(), keep = ag_card_room() + total / 20,
+                     have = card_free > promised ? card_free - promised : 0;
+        int rc = -1;
+        if (have < need + keep)
+            snprintf(why, sizeof(why), "its card has %.2f GiB free beside the others' work, its part needs %.2f GiB with %.2f GiB kept free",
+                     have / 1073741824.0, need / 1073741824.0, keep / 1073741824.0);
+        else {
+            const int nf = m->n_refill;
+            void **dst = malloc(sizeof(void *) * (size_t)(nf ? nf : 1));
+            size_t *nb = malloc(sizeof(size_t) * (size_t)(nf ? nf : 1));
+            if (!dst || !nb) snprintf(why, sizeof(why), "no memory for its weights' list"), rc = -2;
+            else {
+                for (int i = 0; i < nf; i++) dst[i] = m->refill_t[i]->data, nb[i] = ggml_nbytes(m->refill_t[i]);
+                rc = warm_up(dst, m->refill_src, nb, nf, why, sizeof(why));
+            }
+            free(dst), free(nb);
+        }
+        if (rc == 0) {
+            w->down = 0;
+            w->s->g_ok = w->s->mtp_g_ok = 0;
+            k = snprintf(line, sizeof(line), "up %lld\n", mono_ms() - t0);
+        } else if (rc == -1) {
+            k = snprintf(line, sizeof(line), "upshort %zu %s\n", have < need + keep ? need + keep - have : need, why);
+        } else {
+            k = snprintf(line, sizeof(line), "upfail %s\n", why);
+            if (write_all(w->fd, line, (size_t)k) != 0) return -1;
+            _exit(1);
+        }
+    }
+    return write_all(w->fd, line, (size_t)(k < (int)sizeof(line) ? k : (int)sizeof(line) - 1)) == 0 ? 0 : -1;
 }
 
 static int w_commands(wctx_t *w, ag_sched *q, char *buf, size_t *len) {
@@ -291,6 +372,8 @@ static int w_commands(wctx_t *w, ag_sched *q, char *buf, size_t *len) {
             struct joint_req **pp = &w->joints;
             while (*pp) pp = &(*pp)->next;
             *pp = jr;
+        } else if (strcmp(line, "down") == 0 || sscanf(line, "up %zu", &p_bytes) == 1) {
+            if (warm_command(w, line[0] == 'd', p_bytes) != 0) return -1;
         } else if (strcmp(line, "hold") == 0) {
             w->held = 1;
         } else if (strcmp(line, "go") == 0) {
@@ -354,7 +437,7 @@ static void embed_worker_main(int fd, ag_model *m, const ag_worker_config *cfg, 
     if (have_before && ag_card_used(cfg->card, &used_now) == 0 && used_now > used_before) held = used_now - used_before;
     char bus[32] = "-";
     ag_card_bus(cfg->card, bus, sizeof(bus));
-    char ready[160];
+    char ready[288];
     const size_t bytes = ag_embedder_card_bytes(e) + (vis ? ag_vision_card_bytes(vis) : 0) + (aud ? ag_audio_card_bytes(aud) : 0);
     const int k = snprintf(ready, sizeof(ready), "ready %zu 0 0 %d 1 %zu %s %zu\n", ram_less(bytes), ag_embedder_context(e), held, bus, ag_ram_placed);
     if (write_all(fd, ready, (size_t)k) != 0) _exit(1);
@@ -452,7 +535,7 @@ static void hear_worker_main(int fd, const ag_worker_config *cfg, size_t used_be
     if (have_before && ag_card_used(cfg->card, &used_now) == 0 && used_now > used_before) held = used_now - used_before;
     char bus[32] = "-";
     ag_card_bus(cfg->card, bus, sizeof(bus));
-    char ready[160];
+    char ready[288];
     const int k = snprintf(ready, sizeof(ready), "ready %zu 0 0 0 1 %zu %s %zu\n", ram_less(ag_hearer_card_bytes(h)), held, bus, ag_ram_placed);
     if (write_all(fd, ready, (size_t)k) != 0) _exit(1);
     for (;;) {
@@ -500,7 +583,7 @@ static void speak_worker_main(int fd, const ag_worker_config *cfg, size_t used_b
     if (have_before && ag_card_used(cfg->card, &used_now) == 0 && used_now > used_before) held = used_now - used_before;
     char bus[32] = "-";
     ag_card_bus(cfg->card, bus, sizeof(bus));
-    char ready[160];
+    char ready[288];
     const int k = snprintf(ready, sizeof(ready), "ready %zu 0 0 0 1 %zu %s %zu\n", ram_less(ag_speaker_card_bytes(sp)), held, bus, ag_ram_placed);
     if (write_all(fd, ready, (size_t)k) != 0) _exit(1);
     for (;;) {
@@ -567,7 +650,7 @@ static void paint_worker_main(int fd, const ag_worker_config *cfg, size_t used_b
     if (have_before && ag_card_used(cfg->card, &used_now) == 0 && used_now > used_before) held = used_now - used_before;
     char bus[32] = "-";
     ag_card_bus(cfg->card, bus, sizeof(bus));
-    char ready[160];
+    char ready[288];
     const int k = snprintf(ready, sizeof(ready), "ready %zu 0 0 0 1 %zu %s %zu\n", ram_less(ag_painter_card_bytes(pt)), held, bus, ag_ram_placed);
     if (write_all(fd, ready, (size_t)k) != 0) _exit(1);
     for (;;) {
@@ -622,7 +705,7 @@ static void compose_worker_main(int fd, const ag_worker_config *cfg, size_t used
     if (have_before && ag_card_used(cfg->card, &used_now) == 0 && used_now > used_before) held = used_now - used_before;
     char bus[32] = "-";
     ag_card_bus(cfg->card, bus, sizeof(bus));
-    char ready[160];
+    char ready[288];
     const int k = snprintf(ready, sizeof(ready), "ready %zu 0 0 0 1 %zu %s %zu\n", ram_less(ag_composer_card_bytes(cm)), held, bus, ag_ram_placed);
     if (write_all(fd, ready, (size_t)k) != 0) _exit(1);
     for (;;) {
@@ -681,7 +764,7 @@ static void separate_worker_main(int fd, const ag_worker_config *cfg, size_t use
     if (have_before && ag_card_used(cfg->card, &used_now) == 0 && used_now > used_before) held = used_now - used_before;
     char bus[32] = "-";
     ag_card_bus(cfg->card, bus, sizeof(bus));
-    char ready[160];
+    char ready[288];
     const int k = snprintf(ready, sizeof(ready), "ready %zu 0 0 0 1 %zu %s %zu\n", ram_less(ag_separator_card_bytes(sp)), held, bus, ag_ram_placed);
     if (write_all(fd, ready, (size_t)k) != 0) _exit(1);
     for (;;) {
@@ -730,7 +813,7 @@ static void film_worker_main(int fd, const ag_worker_config *cfg, size_t used_be
     if (have_before && ag_card_used(cfg->card, &used_now) == 0 && used_now > used_before) held = used_now - used_before;
     char bus[32] = "-";
     ag_card_bus(cfg->card, bus, sizeof(bus));
-    char ready[160];
+    char ready[288];
     const int k = snprintf(ready, sizeof(ready), "ready %zu 0 0 0 1 %zu %s %zu\n", ram_less(ag_filmer_card_bytes(fm)), held, bus, ag_ram_placed);
     if (write_all(fd, ready, (size_t)k) != 0) _exit(1);
     for (;;) {
@@ -788,7 +871,7 @@ static void lips_worker_main(int fd, const ag_worker_config *cfg, size_t used_be
     if (have_before && ag_card_used(cfg->card, &used_now) == 0 && used_now > used_before) held = used_now - used_before;
     char bus[32] = "-";
     ag_card_bus(cfg->card, bus, sizeof(bus));
-    char ready[160];
+    char ready[288];
     const int k = snprintf(ready, sizeof(ready), "ready %zu 0 0 0 1 %zu %s %zu\n", ram_less(ag_lips_card_bytes(lp)), held, bus, ag_ram_placed);
     if (write_all(fd, ready, (size_t)k) != 0) _exit(1);
     for (;;) {
@@ -842,7 +925,7 @@ static void decide_worker_main(int fd, ag_model *m, const ag_worker_config *cfg,
     if (have_before && ag_card_used(cfg->card, &used_now) == 0 && used_now > used_before) held = used_now - used_before;
     char bus[32] = "-";
     ag_card_bus(cfg->card, bus, sizeof(bus));
-    char ready[160];
+    char ready[288];
     const size_t bytes = ag_decider_card_bytes(d) + (vis ? ag_vision_card_bytes(vis) : 0) + (aud ? ag_audio_card_bytes(aud) : 0);
     const int k = snprintf(ready, sizeof(ready), "ready %zu 0 0 %d 1 %zu %s %zu\n", ram_less(bytes), ag_decider_context(d), held, bus, ag_ram_placed);
     if (write_all(fd, ready, (size_t)k) != 0) _exit(1);
@@ -914,6 +997,8 @@ static void worker_main(int fd, const ag_worker_config *cfg, int life) {
         snprintf(lp, sizeof(lp), "%d", cfg->loops);
         setenv("AG_LOOPS", lp, 1);
     }
+    if (cfg->self_spec) setenv("AG_LOOP_DRAFT", "1", 1);
+    setenv("GGML_CUDA_WARM", "1", 1);
     ag_model *m = ag_model_open(cfg->model, why, sizeof(why));
     if (m && m->embedding) embed_worker_main(fd, m, cfg, used_before, have_before);
     if (m && ag_decider_is(m)) decide_worker_main(fd, m, cfg, used_before, have_before);
@@ -984,13 +1069,14 @@ static void worker_main(int fd, const ag_worker_config *cfg, int life) {
         say_line(fd, "refused short=0", why);
         _exit(1);
     }
-    char ready[160];
+    char ready[288];
     size_t used_now = 0, held = 0;
     if (have_before && ag_card_used(cfg->card, &used_now) == 0 && used_now > used_before) held = used_now - used_before;
     char bus[32] = "-";
     ag_card_bus(cfg->card, bus, sizeof(bus));
-    int k = snprintf(ready, sizeof(ready), "ready %zu %zu %d %d %d %zu %s %zu\n", pl.card_bytes, pl.memory_bytes, pl.n_layers_experts_in_memory,
-                     pl.n_ctx, pl.n_slots, held, bus[0] ? bus : "-", pl.ram_bytes);
+    const size_t wb = m->card_weights ? ggml_backend_buffer_get_size(m->card_weights) : 0;
+    int k = snprintf(ready, sizeof(ready), "ready %zu %zu %d %d %d %zu %s %zu %zu\n", pl.card_bytes, pl.memory_bytes, pl.n_layers_experts_in_memory,
+                     pl.n_ctx, pl.n_slots, held, bus[0] ? bus : "-", pl.ram_bytes, wb);
     if (write_all(fd, ready, (size_t)k) != 0) _exit(1);
     const char *dies = getenv("AG_TEST_WORKER_DIES_AFTER");
     wctx_t w = {.fd = fd, .q = q, .die_after = life == 1 && dies && *dies ? atol(dies) : -1, .talk = talk, .s = s, .clef = clef, .vis = vis};
@@ -998,14 +1084,14 @@ static void worker_main(int fd, const ag_worker_config *cfg, int life) {
     int read_said[16][2], n_read_said = 0;
     for (;;) {
         struct pollfd p = {fd, POLLIN, 0};
-        const int ready_n = poll(&p, 1, busy > 0 && !w.held ? 0 : -1);
+        const int ready_n = poll(&p, 1, busy > 0 && !w.held && !w.down ? 0 : -1);
         if (ready_n > 0) {
             const ssize_t r = read(fd, buf + len, BUF_CAP - len);
             if (r <= 0 && !(r < 0 && errno == EINTR)) _exit(0);
             if (r > 0) len += (size_t)r;
             if (w_commands(&w, q, buf, &len) != 0) _exit(0);
         }
-        if (w.held) continue;
+        if (w.held || w.down) continue;
         int slot;
         while (w.talks && (slot = ag_sched_borrow_slot(q)) >= 0) {
             struct talk_req *tr = w.talks;
@@ -1077,7 +1163,7 @@ static void worker_main(int fd, const ag_worker_config *cfg, int life) {
             if (jr->n_media) media_free(jr->media, jr->n_media);
             free(hidden), free(sc), free(jr->ids), free(jr->order), free(jr);
         }
-        busy = ag_sched_step(q, why, sizeof(why));
+        busy = w.busy = ag_sched_step(q, why, sizeof(why));
         if (busy < 0) {
             say_line(fd, "fatal", why);
             _exit(1);
@@ -1153,6 +1239,10 @@ struct ag_supervisor {
     int lipsyncs;
     int films;
     pthread_cond_t ecv;
+    int warm_wait, warm_rc, down;
+    size_t warm_a, warm_b, warm_c;
+    long long warm_ms;
+    char warm_why[512];
 };
 
 typedef struct ewait {
@@ -1236,8 +1326,8 @@ static int spawn(ag_supervisor *sv, char *why, size_t why_len) {
     }
     memset(&sv->place, 0, sizeof(sv->place));
     sv->place.card_bus[0] = 0;
-    if (sscanf(line, "ready %zu %zu %d %d %d %zu %31s %zu", &sv->place.card_bytes, &sv->place.memory_bytes, &sv->place.n_layers_experts_in_memory,
-               &sv->place.n_ctx, &sv->n_slots, &sv->place.card_held, sv->place.card_bus, &sv->place.ram_bytes) < 5) {
+    if (sscanf(line, "ready %zu %zu %d %d %d %zu %31s %zu %zu", &sv->place.card_bytes, &sv->place.memory_bytes, &sv->place.n_layers_experts_in_memory,
+               &sv->place.n_ctx, &sv->n_slots, &sv->place.card_held, sv->place.card_bus, &sv->place.ram_bytes, &sv->place.card_weights) < 5) {
         reap(sv, words, sizeof(words));
         ag_say(why, why_len, "the worker said \"%s\" for ready", line);
         return -1;
@@ -1316,6 +1406,31 @@ static int start_again(ag_supervisor *sv, char *why, size_t why_len) {
         sv->state = "loading";
         sleep(2);
     }
+}
+
+static void warm_heard(ag_supervisor *sv, const char *line) {
+    pthread_mutex_lock(&sv->mu);
+    sv->warm_a = sv->warm_b = sv->warm_c = 0, sv->warm_ms = 0, sv->warm_why[0] = 0;
+    char *end = NULL;
+    if (!strncmp(line, "downfail ", 9) || !strncmp(line, "upfail ", 7)) {
+        sv->warm_rc = -1;
+        snprintf(sv->warm_why, sizeof(sv->warm_why), "%s", strchr(line, ' ') + 1);
+    } else if (!strncmp(line, "upshort ", 8)) {
+        sv->warm_rc = 1;
+        sv->warm_a = strtoull(line + 8, &end, 10);
+        snprintf(sv->warm_why, sizeof(sv->warm_why), "%s", end && *end == ' ' ? end + 1 : "its card has no room for it");
+    } else if (!strncmp(line, "down ", 5)) {
+        sv->warm_rc = sscanf(line, "down %zu %zu %zu %lld", &sv->warm_a, &sv->warm_b, &sv->warm_c, &sv->warm_ms) == 4 ? 0 : -1;
+        if (sv->warm_rc == 0) sv->down = 1;
+        else snprintf(sv->warm_why, sizeof(sv->warm_why), "the worker said \"%.200s\" for down", line);
+    } else {
+        sv->warm_rc = sscanf(line, "up %lld", &sv->warm_ms) == 1 ? 0 : -1;
+        if (sv->warm_rc == 0) sv->down = 0;
+        else snprintf(sv->warm_why, sizeof(sv->warm_why), "the worker said \"%.200s\" for up", line);
+    }
+    sv->warm_wait = 0;
+    pthread_cond_broadcast(&sv->ecv);
+    pthread_mutex_unlock(&sv->mu);
 }
 
 static void *reader_main(void *arg) {
@@ -1503,6 +1618,9 @@ static void *reader_main(void *arg) {
                     if (w->rid == rid && !w->done) { w->done = w->failed = 1; snprintf(w->why, sizeof(w->why), "%s", sp ? sp + 1 : "it failed"); }
                 pthread_cond_broadcast(&sv->ecv);
                 pthread_mutex_unlock(&sv->mu);
+            } else if (!strncmp(line, "down ", 5) || !strncmp(line, "downfail ", 9) || !strncmp(line, "up ", 3) || !strncmp(line, "upshort ", 8) ||
+                       !strncmp(line, "upfail ", 7)) {
+                warm_heard(sv, line);
             } else if (strncmp(line, "fatal ", 6) == 0) {
                 fprintf(stderr, "aigearbox: the worker said: %s\n", line + 6);
             }
@@ -1511,6 +1629,14 @@ static void *reader_main(void *arg) {
         if (sv->stopping) break;
         pthread_mutex_lock(&sv->mu);
         reap(sv, words, sizeof(words));
+        if (sv->down || sv->warm_wait) {
+            sv->state = "stopped";
+            sv->down = sv->warm_wait = 0, sv->warm_rc = -1;
+            snprintf(sv->warm_why, sizeof(sv->warm_why), "its worker %s", words);
+            pthread_cond_broadcast(&sv->ecv);
+            pthread_mutex_unlock(&sv->mu);
+            break;
+        }
         if (sv->ending) {
             sv->state = "stopped";
             ewaits_fail(sv, "stopped: whoever asked for it hung up");
@@ -1784,6 +1910,54 @@ int ag_supervisor_answer(ag_supervisor *sv, const char *request, size_t request_
 }
 
 const char *ag_supervisor_state(const ag_supervisor *sv) { return sv->state; }
+const ag_worker_config *ag_supervisor_config(const ag_supervisor *sv) { return &sv->cfg; }
+
+static int warm_ask(ag_supervisor *sv, const char *cmd, int wait_s, char *why, size_t why_len) {
+    if (sv->fd < 0 || strcmp(sv->state, "ready") != 0) {
+        ag_say(why, why_len, "its worker is not there (%s)", sv->state);
+        return -1;
+    }
+    sv->warm_wait = 1, sv->warm_rc = -1;
+    if (write_all(sv->fd, cmd, strlen(cmd)) != 0) {
+        sv->warm_wait = 0;
+        ag_say(why, why_len, "its worker is gone");
+        return -1;
+    }
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += wait_s;
+    while (sv->warm_wait)
+        if (pthread_cond_timedwait(&sv->ecv, &sv->mu, &until) == ETIMEDOUT) break;
+    if (sv->warm_wait) {
+        sv->warm_wait = 0;
+        ag_say(why, why_len, "its worker did not answer in %d s", wait_s);
+        return -1;
+    }
+    if (sv->warm_rc != 0) ag_say(why, why_len, "%s", sv->warm_why);
+    return sv->warm_rc;
+}
+
+int ag_supervisor_down(ag_supervisor *sv, size_t *copied, size_t *let_go, size_t *kept, double *secs, char *why, size_t why_len) {
+    pthread_mutex_lock(&sv->mu);
+    int rc = -1;
+    if (sv->reqs || sv->ewaits) ag_say(why, why_len, "it has requests not yet ended");
+    else rc = warm_ask(sv, "down\n", 300, why, why_len);
+    *copied = rc == 0 ? sv->warm_a : 0, *let_go = rc == 0 ? sv->warm_b : 0, *kept = rc == 0 ? sv->warm_c : 0;
+    *secs = rc == 0 ? sv->warm_ms / 1000.0 : 0;
+    pthread_mutex_unlock(&sv->mu);
+    return rc;
+}
+
+int ag_supervisor_up(ag_supervisor *sv, size_t promised, size_t *short_bytes, double *secs, char *why, size_t why_len) {
+    char cmd[48];
+    snprintf(cmd, sizeof(cmd), "up %zu\n", promised);
+    pthread_mutex_lock(&sv->mu);
+    const int rc = warm_ask(sv, cmd, 300, why, why_len);
+    *short_bytes = rc == 1 ? sv->warm_a : 0;
+    *secs = rc == 0 ? sv->warm_ms / 1000.0 : 0;
+    pthread_mutex_unlock(&sv->mu);
+    return rc;
+}
 int ag_supervisor_restarts(const ag_supervisor *sv) { return sv->restarts; }
 const ag_place *ag_supervisor_place(const ag_supervisor *sv) { return &sv->place; }
 

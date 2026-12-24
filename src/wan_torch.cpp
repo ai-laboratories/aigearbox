@@ -146,7 +146,7 @@ std::unique_ptr<Loader> part_open(agt_wan *w, const std::string &name, bool in_r
         agt_ram_scope ram(in_ram);
         L = std::make_unique<Loader>(w->code + "/" + name + ".pt2");
         if (const size_t n = agt_ram_now() - ram0)
-            fprintf(stderr, "aigearbox: Wan's %s holds its %.2f GiB of weights in the computer's memory, the card reading them there (ruling 31)\n", name.c_str(), static_cast<double>(n) / GIB);
+            fprintf(stderr, "aigearbox: Wan's %s holds its %.2f GiB of weights in the computer's memory, the card reading them there\n", name.c_str(), static_cast<double>(n) / GIB);
     }
     const std::map<std::string, weight_t> names = map_read(w->code + "/" + name + ".json");
     const std::string mixed = kept_name(w, names, w->code + "/" + name + ".json");

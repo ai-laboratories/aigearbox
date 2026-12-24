@@ -1,12 +1,12 @@
 # The HTTP doors
 
-`aigearbox serve` answers on port 8080 (`--port` changes it). Wherever a door takes a `model`, it also takes a **position**
+`aigearbox serve` answers on port 3067 (`--port` changes it). Wherever a door takes a `model`, it also takes a **position**
 (`main`, `internal`, `vision`, `classifier`, `stt`, `tts`, `image`, `video`, `music`, `lipsync` or one of your own) and the
 model that holds it answers. A model is used only once its licence is accepted on the computer.
 
 ## OpenAI's doors
 
-Programs and libraries made for OpenAI work with these as they are (`base_url = http://<host>:8080/v1`).
+Programs and libraries made for OpenAI work with these as they are (`base_url = http://<host>:3067/v1`).
 
 | Door | Method | What it does |
 |---|---|---|
@@ -39,7 +39,7 @@ Setting `keep_alive` to 0 on a request that asks nothing lets that model go from
 | `/aigearbox/pull` | POST | Fetch a model from Hugging Face or Ollama's library, with its picture part and its other parts, streaming its progress |
 | `/aigearbox/copy`, `/aigearbox/create` | POST | A model under a new name, or one of your own made from another with its own settings |
 | `/aigearbox/card` | POST, DELETE | A model's card: the settings it is loaded and answers with |
-| `/aigearbox/load` | POST | Load a model now with the settings given (`context_size`, `cache_bits` 8 or 16, `slots`, `placement` card, memory or nvme) |
+| `/aigearbox/load` | POST | Load a model now with the settings given (`context_size`, `cache_bits` 8 or 16, `loops` and `self_speculation` for a looped model, `slots`, `placement` card, memory or nvme) |
 | `/aigearbox/test` | POST | Find the largest conversation this computer holds for a model, reading it whole and writing at its end, kept as its card |
 | `/aigearbox/check` | POST | Whether a model fits this computer before anything is fetched (`model`, `from`: hf or ollama, `placement`) |
 | `/aigearbox/suggest` | POST | The models that fit this computer for a position, the most capable first |
@@ -49,7 +49,7 @@ Setting `keep_alive` to 0 on a request that asks nothing lets that model go from
 | `/aigearbox/position` | POST | Give a position its model, add a further one (Mosaic on), or clear it |
 | `/aigearbox/tools` | GET | Every tool the engine writes from a position's model |
 | `/aigearbox/run/<position>` | POST | Run a position's tool with its arguments |
-| `/aigearbox/mosaic` | GET, POST | Mosaic on or off, its home model, how long it waits before the home model comes back |
+| `/aigearbox/mosaic` | GET, POST | Mosaic on or off, its home model, how long it waits before the home model comes back, its warm copy (`warm`, on by default; `kept_warm` lists the models kept warm and the memory each holds) |
 | `/aigearbox/requests` | GET | What each request is doing now: waiting, reading its prompt (how far), writing (how many, how fast, its last words), and each model on the card or on its way there |
 | `/aigearbox/licences` | GET | Every model's licence whole, and whether it is accepted on this computer |
 | `/aigearbox/licence` | POST | Accept or refuse a model's licence |

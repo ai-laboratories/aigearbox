@@ -74,9 +74,10 @@ static const cli_cmd CMDS[] = {
     {"tool", "Positions, tools and Mosaic", "<position> [key=value ...] [--model M] [-o DIR]",
      "Run a position's tool with its arguments; the files it makes are written into DIR.",
      "aigearbox tool image prompt=\"a lighthouse at dawn\""},
-    {"mosaic", "Positions, tools and Mosaic", "| mosaic on [--home <model>] | mosaic off | mosaic wait <after jobs s> <after runs s>",
+    {"mosaic", "Positions, tools and Mosaic", "| mosaic on [--home <model>] | mosaic off | mosaic wait <after jobs s> <after runs s> | mosaic warm on|off",
      "Mosaic (experimental): every position on one card, as many models loaded as fit and the rest swapping in when asked; the thinking "
-     "model comes back after.",
+     "model comes back after. A thinking model stepping off is kept warm, its card part in the computer's memory, while the memory holds it "
+     "beside the working model (warm off: unloaded).",
      "aigearbox mosaic on"},
     {"hear", "Make things", "<model> <recording> [--translate] [--language L] [--format json|text|srt|vtt|verbose_json]",
      "Write a recording as words; --translate writes it in English.", "aigearbox hear whisper-large-v3-turbo meeting.m4a --format srt"},
@@ -118,8 +119,8 @@ static const cli_cmd CMDS[] = {
      "The settings the engine would give a model on this computer.", "aigearbox settings qwen3.5:9b --from ollama"},
     {"serve", "Run the engine", "[<model.gguf>] [--models DIR] [--placement card|memory|nvme] [--ctx N] [--slots N] [--threads N] [--card N] "
                                 "[--host ADDR] [--port N] [--mosaic on|off] [--mosaic-home <model>] [--outputs DIR]",
-     "Start the server: OpenAI's doors (/v1/chat/completions, /v1/embeddings, /v1/audio, /v1/images) and the engine's own (/aigearbox), on port 8080.",
-     "aigearbox serve --models ~/models --port 8080"},
+     "Start the server: OpenAI's doors (/v1/chat/completions, /v1/embeddings, /v1/audio, /v1/images) and the engine's own (/aigearbox), on port 3067.",
+     "aigearbox serve --models ~/models --port 3067"},
     {"version", "Run the engine", "", "The server's version and where it answers.", "aigearbox version"},
     {"help", "About", "[command]", "Every command, or one command's arguments, what it does and an example.", "aigearbox help pull"},
     {"about", "About", "[capabilities | models | use | limitations | licence]",
@@ -141,7 +142,7 @@ void ag_cli_help_list(FILE *f) {
             fprintf(f, "  %-12s %.*s\n", CMDS[i].name, n, w);
         }
     }
-    fprintf(f, "\nThe commands that talk to a model ask the server at AIGEARBOX_HOST, else http://127.0.0.1:8080 (start one with: aigearbox serve).\n");
+    fprintf(f, "\nThe commands that talk to a model ask the server at AIGEARBOX_HOST, else http://127.0.0.1:3067 (start one with: aigearbox serve).\n");
 }
 
 int ag_cli_help(int argc, char **argv) {
@@ -310,15 +311,15 @@ static void page_use(void) {
            "  4. Give each kind of work its model, and let your programs name the position:\n"
            "       aigearbox position main hf.co/ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M\n"
            "       aigearbox position image hf.co/leejet/Z-Image-Turbo-GGUF:z_image_turbo-Q4_K.gguf\n"
-           "  5. Use it from any program made for OpenAI, at http://127.0.0.1:8080:\n"
-           "       curl http://127.0.0.1:8080/v1/chat/completions -H 'content-type: application/json' \\\n"
+           "  5. Use it from any program made for OpenAI, at http://127.0.0.1:3067:\n"
+           "       curl http://127.0.0.1:3067/v1/chat/completions -H 'content-type: application/json' \\\n"
            "         -d '{\"model\": \"main\", \"messages\": [{\"role\": \"user\", \"content\": \"Hello\"}]}'\n"
            "     OpenAI's doors: /v1/chat/completions, /v1/completions, /v1/embeddings, /v1/audio/transcriptions, /v1/audio/speech,\n"
            "     /v1/images/generations, /v1/models; the engine's own: /aigearbox/pull, /aigearbox/positions, /aigearbox/requests.\n"
            "  6. Watch what it is doing, and let a model go when you are done:\n"
            "       aigearbox requests\n"
            "       aigearbox stop hf.co/ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M\n\n"
-           "  On another computer, set AIGEARBOX_HOST=http://<its address>:8080 and every command asks that server.\n"
+           "  On another computer, set AIGEARBOX_HOST=http://<its address>:3067 and every command asks that server.\n"
            "  aigearbox help lists every command; aigearbox help <command> explains one.\n");
 }
 
