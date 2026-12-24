@@ -1,12 +1,12 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ai-laboratories-logo-dark.png" />
-    <img src="docs/assets/ai-laboratories-logo-light.png" alt="AI Laboratories" height="84" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ai-laboratories-logo-white.png" />
+    <img src="docs/assets/ai-laboratories-logo-black.png" alt="AI Laboratories" height="96" />
   </picture>
-  <img src="docs/assets/divider.svg" alt="" height="84" />
+  <img src="docs/assets/divider.svg" alt="" height="96" />
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flowfoundry-wordmark-dark.png" />
-    <img src="docs/assets/flowfoundry-wordmark-light.png" alt="FlowFoundry" height="54" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flowfoundry-logo-thin-white.svg" />
+    <img src="docs/assets/flowfoundry-logo-thin-black.svg" alt="FlowFoundry" height="96" />
   </picture>
 </p>
 
