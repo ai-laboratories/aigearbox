@@ -1,0 +1,322 @@
+{
+ "families": {
+  "qwen35": {
+   "name": "Qwen3.5",
+   "can": [
+    "Writes, reasons and uses tools",
+    "Reads pictures, with its picture part beside it"
+   ],
+   "limitations": [
+    "It knows nothing newer than its training; what is new has to be looked up.",
+    "It can state something wrong with confidence: names, numbers and dates are worth checking.",
+    "It reads pictures, not films or sounds."
+   ]
+  },
+  "qwen35moe": {
+   "name": "Qwen3.5 (mixture of experts)",
+   "can": [
+    "Writes, reasons and uses tools",
+    "Reads pictures, with its picture part beside it"
+   ],
+   "limitations": [
+    "It knows nothing newer than its training; what is new has to be looked up.",
+    "It can state something wrong with confidence: names, numbers and dates are worth checking.",
+    "It needs far more memory than its speed suggests: what does not fit on the card is kept in the device's memory, and it writes slower."
+   ]
+  },
+  "gemma4": {
+   "name": "Gemma 4",
+   "can": [
+    "Writes, reasons and uses tools",
+    "Reads pictures and hears sounds, with its part beside it"
+   ],
+   "limitations": [
+    "It knows nothing newer than its training; what is new has to be looked up.",
+    "It can state something wrong with confidence: names, numbers and dates are worth checking."
+   ]
+  },
+  "whisper": {
+   "name": "Whisper",
+   "can": [
+    "Writes down what is said, in about 100 languages"
+   ],
+   "limitations": [
+    "In long silence, or under loud music, it can write words nobody said.",
+    "It does not tell who is speaking.",
+    "Languages few people speak are heard less well than English."
+   ]
+  },
+  "parakeet": {
+   "name": "Parakeet",
+   "can": [
+    "Writes down what is said, very fast"
+   ],
+   "limitations": [
+    "It does not tell who is speaking.",
+    "It does not translate."
+   ]
+  },
+  "kokoro": {
+   "name": "Kokoro",
+   "can": [
+    "Speaks in its own ready voices, very fast"
+   ],
+   "limitations": [
+    "It speaks American English only.",
+    "It cannot copy a voice from a recording.",
+    "It reads evenly: it does not act, whisper or shout."
+   ]
+  },
+  "qwen3-tts": {
+   "name": "Qwen3 TTS",
+   "can": [
+    "Speaks in its own ready voices, in ten languages"
+   ],
+   "limitations": [
+    "This version has its ready voices only: it cannot copy a voice from a recording.",
+    "It speaks ten languages (Chinese, English, Japanese, Korean, German, French, Russian, Portuguese, Spanish, Italian), not Romanian."
+   ]
+  },
+  "omnivoice": {
+   "name": "OmniVoice",
+   "can": [
+    "Speaks in 646 languages",
+    "Copies a voice from a short recording"
+   ],
+   "limitations": [
+    "Its licence does not allow business use.",
+    "A copied voice is as clean as its recording: noise in the recording is heard in the voice.",
+    "The same voice can sound a little different from one line to the next."
+   ]
+  },
+  "z_image": {
+   "name": "Z-Image",
+   "can": [
+    "Paints a picture from a description, short words in it readable",
+    "Makes a variation of a picture of yours: the same scene, its details painted anew"
+   ],
+   "limitations": [
+    "It does not combine pictures of yours, nor give one another style or change one thing in it: FLUX.2 klein does.",
+    "The same person cannot be kept from one picture to the next."
+   ]
+  },
+  "dreamshaper": {
+   "name": "DreamShaper",
+   "can": [
+    "Paints a picture from a description, small and quick, in an artistic style"
+   ],
+   "limitations": [
+    "It is an older kind of model: hands, faces far away and words in the picture often come out wrong.",
+    "Its best size is 512 by 512; larger pictures repeat things.",
+    "It follows long descriptions loosely."
+   ]
+  },
+  "acestep": {
+   "name": "ACE-Step",
+   "can": [
+    "Composes songs with the lyrics you give, and music without words, up to 10 minutes",
+    "Takes the sound of a recording of yours as an example for a new tune: its instruments, its singer's colour",
+    "Joins 2 to 4 recordings of yours into one tune, the stretches between them made new"
+   ],
+   "limitations": [
+    "Sung words are not always clear, and a word can be left out.",
+    "It cannot sing in the voice of a person you name.",
+    "Music without words is better from Stable Audio 3."
+   ]
+  },
+  "stable_audio": {
+   "name": "Stable Audio",
+   "can": [
+    "Composes music without words, up to 10 minutes",
+    "Carries on or reworks a piece of yours",
+    "Joins 2 to 4 recordings of yours into one tune, the stretches between them made new"
+   ],
+   "limitations": [
+    "It never sings: a song with lyrics needs another model.",
+    "It joins recordings up to about 6 minutes in all, the stretches between them counted; ACE-Step joins up to 10.",
+    "It cannot give one instrument of a piece alone."
+   ]
+  },
+  "wan-video": {
+   "name": "Wan",
+   "can": [
+    "Films people naturally from a description, their faces, skin and light, up to 5 minutes in one clip",
+    "Starts from a picture of yours",
+    "Passes through several pictures of yours"
+   ],
+   "limitations": [
+    "It films without sound: voices and music are added after, by the models that speak and compose.",
+    "The lips of a person speaking do not follow the words by themselves: a lip sync model does that after.",
+    "It takes its time: about 20 seconds for each second of film at its own size on a card like the RTX 3060. LTX-Video is quicker.",
+    "Small things near a mouth can look wrong for a moment, and words in the picture cannot be read.",
+    "A person can look different from one shot to the next, unless the shot starts from a picture of them."
+   ]
+  },
+  "ltx-video": {
+   "name": "LTX-Video",
+   "can": [
+    "Films from a description, quickly, up to 5 minutes in one clip",
+    "Starts from a picture of yours",
+    "Passes through several pictures of yours"
+   ],
+   "limitations": [
+    "It films without sound: voices and music are added after, by the models that speak and compose.",
+    "The lips of a person speaking do not follow the words by themselves: a lip sync model does that after.",
+    "Faces far away and hands lose their detail, and words in the picture cannot be read.",
+    "A person can look different from one shot to the next, unless the shot starts from a picture of them.",
+    "In a long clip things can change slowly: several short shots hold together better."
+   ]
+  },
+  "demucs": {
+   "name": "Demucs",
+   "can": [
+    "Takes the voice or an instrument out of a song, or gives each alone"
+   ],
+   "limitations": [
+    "It knows six parts: voice, drums, bass, guitar, piano and the rest together.",
+    "Guitar and piano are separated less cleanly than voice, drums and bass.",
+    "It works on music you have, it makes none."
+   ]
+  },
+  "latentsync": {
+   "name": "LatentSync",
+   "can": [
+    "Makes the lips of a person in a film follow a recorded line"
+   ],
+   "limitations": [
+    "One speaker at a time: where two people talk in one shot each face is painted in a run of its own, so it takes twice as long.",
+    "The face has to be seen: turned far to the side, covered, or very small, the shot stays as it was.",
+    "It repaints the mouth at 256 by 256: in a close-up that fills the screen the mouth is softer than the rest of the face.",
+    "In dark shots the lips follow the words less exactly.",
+    "It takes about 5 seconds for each second of film on a card like the RTX 3060; MuseTalk is about twice as quick."
+   ]
+  },
+  "latentsync-512": {
+   "name": "LatentSync 1.6",
+   "can": [
+    "Makes the lips of a person in a film follow a recorded line, the mouth finer than 1.5's"
+   ],
+   "limitations": [
+    "One speaker at a time: where two people talk in one shot each face is painted in a run of its own, so it takes twice as long.",
+    "The face has to be seen from the front: while it is turned far to the side, or covered, the lips stay as they were filmed.",
+    "Something held before the mouth while speaking, a fork or a glass, is painted over.",
+    "It takes about 15 seconds for each second of film on a card like the RTX 3060, three times LatentSync 1.5's time."
+   ]
+  },
+  "flux2_klein": {
+   "name": "FLUX.2 klein",
+   "can": [
+    "Paints a picture from a description",
+    "Combines up to four pictures of yours into one: a person, a product and a place in the same shot",
+    "Changes a picture of yours as you describe, the rest of it kept"
+   ],
+   "limitations": [
+    "Small print, a logo or a face far away can come out a little different from your picture.",
+    "A person stays the same only where a picture of them is given each time."
+   ]
+  },
+  "musetalk": {
+   "name": "MuseTalk",
+   "can": [
+    "Makes the lips of a person in a film follow a recorded line, quickly"
+   ],
+   "limitations": [
+    "The quick one: its lips follow the words less exactly than LatentSync's, most of all in dark shots.",
+    "One speaker at a time: where two people talk in one shot each face is painted in a run of its own, so it takes twice as long.",
+    "The face has to be seen from the front at least once in the shot.",
+    "It repaints the mouth at 256 by 256: in a close-up the mouth is softer than the rest of the face, and teeth can blur."
+   ]
+  }
+ },
+ "models": [
+  {
+   "starts": "hf.co/unsloth/Qwen3.5-0.8B",
+   "limitations": [
+    "The smallest of its family: good for short, simple answers; it loses the thread in long work and uses tools badly."
+   ]
+  },
+  {
+   "starts": "qwen3.5:0.8b",
+   "limitations": [
+    "The smallest of its family: good for short, simple answers; it loses the thread in long work and uses tools badly."
+   ]
+  },
+  {
+   "starts": "hf.co/unsloth/Qwen3.5-2B",
+   "limitations": [
+    "A small one: fine for short answers, not for work in many steps."
+   ]
+  },
+  {
+   "starts": "qwen3.5:2b",
+   "limitations": [
+    "A small one: fine for short answers, not for work in many steps."
+   ]
+  },
+  {
+   "starts": "hf.co/unsloth/Qwen3.5-4B",
+   "limitations": [
+    "Good for everyday questions; in work of many steps the 9B makes clearly fewer mistakes."
+   ]
+  },
+  {
+   "starts": "qwen3.5:4b",
+   "limitations": [
+    "Good for everyday questions; in work of many steps the 9B makes clearly fewer mistakes."
+   ]
+  },
+  {
+   "starts": "hf.co/unsloth/Qwen3.5-9B",
+   "limitations": [
+    "In long work it can skip a step or say something is done that is not: look at what it made."
+   ]
+  },
+  {
+   "starts": "qwen3.5:9b",
+   "limitations": [
+    "In long work it can skip a step or say something is done that is not: look at what it made."
+   ]
+  },
+  {
+   "starts": "tev1:",
+   "instead": true,
+   "name": "Tev1",
+   "can": [
+    "Checks messages against policies and chooses how an agent thinks"
+   ],
+   "limitations": [
+    "It decides between the answers it is given; it does not write or chat."
+   ]
+  },
+  {
+   "starts": "hf.co/mudler/parakeet-cpp-gguf:tdt-0.6b-v2",
+   "limitations": [
+    "This version hears English only."
+   ]
+  },
+  {
+   "starts": "hf.co/Serveurperso/ACE-Step-1.5-GGUF:acestep-v15-turbo",
+   "limitations": [
+    "The quick version: it cannot add a part to a piece of yours or pull one out (the XL base does)."
+   ]
+  },
+  {
+   "starts": "hf.co/Serveurperso/ACE-Step-1.5-GGUF:acestep-v15-xl-turbo",
+   "limitations": [
+    "The quick version: it cannot add a part to a piece of yours or pull one out (the XL base does)."
+   ]
+  },
+  {
+   "starts": "hf.co/Serveurperso/ACE-Step-1.5-GGUF:acestep-v15-xl-base",
+   "limitations": [
+    "The slowest of its family: it takes 32 steps where the turbo takes 8."
+   ]
+  },
+  {
+   "starts": "hf.co/Lightricks/LTX-Video:ltxv-2b-0.9.8-distilled",
+   "limitations": [
+    "The small, quick version of its family: for films where the finest picture matters, a larger video model is better."
+   ]
+  }
+ ]
+}

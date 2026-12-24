@@ -1,0 +1,2 @@
+stb_image.h from https://github.com/nothings/stb at 6b5799bae8a1fe3792691ef4b72ae26434c3e799 (Sean Barrett; public domain or MIT, its own choice, see the end of the file):
+the pictures a request gives decoded (AIGEARBOX-FINAL step 7), as llama.cpp decodes them.

@@ -1,0 +1,37 @@
+AIGearbox
+Copyright 2026 AI Laboratories (https://ailaboratories.ai)
+Author: Vasile Alexandru Alecu
+Contact: contact@ailaboratories.ai
+
+AIGearbox is licensed under the Apache License, Version 2.0, with the AI Laboratories Restriction: it may not be used in a
+commercial product or service that copies features of FlowFoundry or of any other AI Laboratories product without a written
+agreement from AI Laboratories (contact@ailaboratories.ai). See LICENSE.
+
+
+AIGearbox carries the work of others, each under its own licence:
+
+In its source (third_party/):
+- ggml (https://github.com/ggml-org/ggml), MIT License, Copyright (c) 2023-2026 The ggml authors. third_party/ggml/LICENSE.
+- llama.cpp's code ported into the engine (https://github.com/ggml-org/llama.cpp), MIT License, Copyright (c) 2023-2026 The
+  ggml authors, and its Unicode tables, third_party/unicode/LICENSE.
+- NVIDIA CUTLASS, BSD 3-Clause License, Copyright (c) 2017 - 2025 NVIDIA CORPORATION & AFFILIATES. third_party/cutlass/LICENSE.txt.
+- stb_image by Sean Barrett (https://github.com/nothings/stb), public domain or MIT License, its own choice. third_party/stb.
+- misaki's American English pronunciation dictionaries (https://github.com/hexgrad/misaki), Apache License 2.0.
+  third_party/misaki/LICENSE.
+- The graphemes to phonemes model graphemes_to_phonemes_en_us (https://huggingface.co/PeterReid/graphemes_to_phonemes_en_us),
+  Apache License 2.0. third_party/g2p_en_us.
+- spaCy's English tokenizer special cases (spaCy 3.8 and en_core_web_sm 3.8.0), MIT License. third_party/spacy_en.
+
+In its device image:
+- PyTorch 2.7.1's libraries (https://github.com/pytorch/pytorch), BSD 3-Clause License, Copyright (c) 2016- Facebook, Inc. and
+  its contributors.
+- NVIDIA's CUDA 13 runtime, cuBLAS and NCCL, and the CUDA 12.6 libraries PyTorch ships with (cuDNN, cuBLAS, cuFFT, cuRAND,
+  cuSOLVER, cuSPARSE, cuSPARSELt, NCCL, nvJitLink, NVRTC, CUPTI, NVTX, cuFile), under NVIDIA's own licences for them
+  (https://docs.nvidia.com/cuda/eula/, https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html).
+- The programs compiled from Kokoro's own code (https://github.com/hexgrad/kokoro), Apache License 2.0.
+- FFmpeg 6.1.1 as Ubuntu 24.04 builds it (https://ffmpeg.org, its source from Ubuntu), GNU General Public License version 2 or
+  later, run as its own program, never linked into the engine.
+- Ubuntu 24.04's base system, each package under its own licence (/usr/share/doc/*/copyright in the image).
+
+The models AIGearbox fetches are their makers' own, each under its own licence, shown whole and accepted on the device before
+the model is used.

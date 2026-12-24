@@ -1,0 +1,3 @@
+NVIDIA's CUTLASS 3.9.2 (https://github.com/NVIDIA/cutlass at ad7b2f5, tag v3.9.2; BSD 3-Clause, its LICENSE.txt beside this file),
+only the 129 headers of include/ that ggml's FlashAttention 2 (third_party/ggml/src/ggml-cuda/fattn-fa2.cu) reads, as nvcc -M lists
+them for every architecture the engine is built for (sm_75 to sm_120, CUDA 13 and 12), copied clean (AIGEARBOX-FINAL step 7.5).

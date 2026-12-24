@@ -1,0 +1,4 @@
+spaCy's English tokenizer's special cases (tokenizer_exceptions.json: each text spaCy splits its own way, and its tokens), embedded
+whole in AIGearbox's phonemizer (src/phonemize_en.c); spaCy's affix rules are written as code there.
+  from: en_core_web_sm 3.8.0 (spaCy 3.8.18), nlp.tokenizer.rules, exported by AIGEARBOX-FINAL step 7.4's reference image
+  licence: MIT (spaCy and en_core_web_sm)

@@ -1,0 +1,43 @@
+ints: [1, -2, +3, 0x1F, 0o17, 012]
+floats: [1.5, -0.5, .5, 1e3, 2.5E-2, .inf, -.Inf]
+bools: [true, False, TRUE, yes, no, on, off]
+nulls: [null, ~, Null, ]
+strings: [hello world, "quoted, with comma", 'single ''quote''', a:b, http://x.y/z]
+date: 2026-04-30
+version: 1.0.0
+"quoted key": value
+'single key': 2
+url: https://huggingface.co/x/y
+hash: a#b
+colon_value: "key: value inside"
+dq: "tab\there, newline\nthere, unicode é \x41, slash \/"
+dq_multi: "first
+  second
+
+  third"
+sq_multi: 'one
+  two'
+plain_multi: first part
+  second part
+
+  after empty
+spaces_after: value
+empty:
+list_same_indent:
+- a
+- b
+nested:
+  - name: x
+    tags:
+      - one
+      - two
+  - name: y
+    deep:
+      - - inner1
+        - inner2
+flow_map: {a: 1, b: [2, 3], "c": "d"}
+flow_multi: [
+  one,
+  two,
+  three
+]

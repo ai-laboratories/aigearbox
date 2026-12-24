@@ -1,0 +1,6 @@
+misaki's American English pronunciation dictionaries (us_gold.json, us_silver.json), embedded whole in AIGearbox's phonemizer
+(src/phonemize_en.c), the sounds Kokoro was trained on.
+  from: https://github.com/hexgrad/misaki, misaki/data/
+  at:   fba1236595f2d2bf21d414ba6e57d25256afada3 (2025-08-10)
+  licence: Apache 2.0 (LICENSE beside this file)
+Nothing of espeak-ng (GPL-3.0) is in AIGearbox: its code and its data are never copied in (AIGEARBOX-FINAL step 7.4).

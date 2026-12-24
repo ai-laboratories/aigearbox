@@ -1,0 +1,25 @@
+ggml, vendored for AIGearbox (GOLDEN-RULES/AIGEARBOX-FINAL ruling 1: ggml gives the arithmetic, copied clean with its notice kept).
+From llama.cpp at commit 8e23278c7c36f4429fb237467d50e2935a91e655 (build 12826, the build AIGearbox is measured against, ruling 9),
+its ggml/ folder: the core, the CPU backend and the CUDA backend; every other backend left out. MIT, its LICENSE beside this file.
+Changed (AIGEARBOX-FINAL step 7.5): src/ggml-cuda/fattn-fa2.cu and fattn-fa2.cuh added, FlashAttention 2's forward pass as
+stable-diffusion.cpp runs it (MIT, from FlashAttention v2.8.3, BSD 3-Clause, both notices in the file), on CuTe (third_party/cutlass);
+fattn.cu chooses it before ggml's own kernels where it applies; src/ggml-cuda/CMakeLists.txt gives that one file CuTe's headers.
+Changed (AIGEARBOX-FINAL steps 7.5 and 7.6): four fusions, the same values to the bit, in src/ggml-cuda/fusion.cu (a SCALE before an
+MMQ product applied as its input is quantized: common.cuh's src1_scale, mmq.cu, quantize.cu and quantize.cuh; RMS_NORM, MUL, ROPE then
+a cast to F16 written by the fused kernel: rope.cu and rope.cuh; a SCALE then a cast to F16 as one kernel), their memory checked
+against every source a fused kernel reads, a graph's inputs included; GGML_CUDA_NO_AG_FUSION turns them off.
+Changed (AIGEARBOX-FINAL step 10.4): two more such fusions, for FLUX's modulation, the same values to the bit (a picture made with them
+the same bytes as without): a NORM then x + x scale + shift (a MUL and two ADDs) as one kernel, norm.cu's norm_f32 given a modulate mode
+that keeps the plain norm's block and so its sums' order, its products and sums rounded one by one (__fmul_rn, __fadd_rn) as their own
+kernels round them, and ggml_cuda_op_norm_modulate in norm.cu and norm.cuh; a MUL by a row's vector then its ADD to the residual as one
+pass (fusion.cu's k_gate_residual). GGML_CUDA_NO_AG_FUSION turns them off too.
+Changed (AIGEARBOX-FINAL ruling 31, RAM offload): src/ggml-cuda/ggml-cuda.cu gives each card a RAM buffer type ("CUDA0_RAM", reached
+by the registry's ggml_backend_cuda_ram_buffer_type): the computer's memory, pinned and mapped (cudaHostAlloc, its card address the
+CPU's), a CUDA buffer type to ggml so the card's kernels read the weights in it over the bus; its copies say no direction
+(cudaMemcpyDefault) and its fills are the CPU's. The CUDA buffers' own copies and fills unchanged.
+Changed (AIGEARBOX-FINAL step 16 item 9, SenseNova-Loop's mHC): two ops at the end of the op list, GGML_OP_MHC_COEF (ggml_mhc_coef: a
+router's logits into its pre and post gates and its 2 x 2 mix, balanced by Sinkhorn's steps in the closed form SenseNova's llama.cpp
+builds op by op) and GGML_OP_MHC_MIX (ggml_mhc_mix: the two streams' branch input, or their merge), in ggml.h and ggml.c, the CPU's in
+ggml-cpu.c and the card's in src/ggml-cuda/mhc.cu and mhc.cuh (dispatched and supported in ggml-cuda.cu); each step computed as its own
+op's kernel computes it, products and sums rounded one by one, so the values are the ops' one by one to the bit (every pass's logits
+hashed the same, 2026-12-23).

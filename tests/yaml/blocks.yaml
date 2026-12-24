@@ -1,0 +1,31 @@
+literal: |
+  line one
+    indented two
+
+  after an empty line
+literal_strip: |-
+  no last break
+literal_keep: |+
+  kept breaks
+
+
+folded: >
+  folded into
+  one line
+
+  a new paragraph
+    more indented kept
+  back
+folded_strip: >-
+  a
+  b
+explicit: |2
+    two more spaces kept
+items:
+  - |
+    an item's text
+  - >-
+    folded item
+    text
+empty_literal: |
+next: after

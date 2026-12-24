@@ -1,0 +1,18 @@
+- &base
+  name: base
+  overrides:
+    backend: llama-cpp
+    parameters:
+      model: a.gguf
+  files:
+    - filename: a.gguf
+      sha256: abc
+- !!merge <<: *base
+  name: child
+  overrides:
+    parameters:
+      model: b.gguf
+- <<: [*base]
+  name: listed
+- name: alias-value
+  copy: *base

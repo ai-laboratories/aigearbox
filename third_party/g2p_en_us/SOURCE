@@ -1,0 +1,5 @@
+A small BART (one encoder layer, one decoder layer, width 128) that writes the sounds of an English word no dictionary has, misaki's
+own fallback network (misaki/en.py FallbackNetwork), embedded whole in AIGearbox's phonemizer (src/g2p_bart.c runs it).
+  from: https://huggingface.co/PeterReid/graphemes_to_phonemes_en_us, model.safetensors (its config.json's letters and sounds are
+        written in src/g2p_bart.c)
+  licence: Apache 2.0 (its model card), trained on misaki's own American dictionaries
