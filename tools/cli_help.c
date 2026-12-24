@@ -155,25 +155,93 @@ int ag_cli_help(int argc, char **argv) {
     return 2;
 }
 
+static int colour_on(void) {
+    const char *f = getenv("AG_COLOR");
+    if (f && *f) return strcmp(f, "0") != 0;
+    if (getenv("NO_COLOR")) return 0;
+    const char *t = getenv("TERM");
+    return isatty(1) && !(t && !strcmp(t, "dumb"));
+}
+
+static void fg(int on, int r, int g, int b) { if (on) printf("\x1b[38;2;%d;%d;%dm", r, g, b); }
+static void bg(int on, int r, int g, int b) { if (on) printf("\x1b[48;2;%d;%d;%dm", r, g, b); }
+static void reset(int on) { if (on) printf("\x1b[0m"); }
+
 static void banner(void) {
-    static const char *const A[4] = {"   _   ", "  /_\\  ", " / _ \\ ", "/_/ \\_\\"}, *const I[4] = {" ___ ", "|_ _|", " | | ", "|___|"};
-    static const char *const L[4] = {" _    ", "| |   ", "| |__ ", "|____|"}, *const B[4] = {" ___ ", "| _ )", "| _ \\", "|___/"};
-    static const char *const O[4] = {"  ___  ", " / _ \\ ", "| (_) |", " \\___/ "}, *const R[4] = {" ___ ", "| _ \\", "|   /", "|_|_\\"};
-    static const char *const T[4] = {" _____ ", "|_   _|", "  | |  ", "  |_|  "}, *const E[4] = {" ___ ", "| __|", "| _| ", "|___|"};
-    static const char *const S[4] = {" ___ ", "/ __|", "\\__ \\", "|___/"};
-    const char *const *ai[] = {A, I}, *const *word[] = {L, A, B, O, R, A, T, O, R, I, E, S};
+    static const char *const A[6] = {"  ▄███▄  ", " ███▀███ ", "███   ███",
+                                     "█████████", "███   ███", "███   ███"};
+    static const unsigned char Ac[6][3] = {{34, 211, 238}, {14, 165, 233}, {2, 132, 199}, {3, 105, 161}, {7, 89, 133}, {12, 74, 110}};
+    static const unsigned char Ic[6][3] = {{253, 224, 71}, {251, 191, 36}, {245, 158, 11}, {249, 115, 22}, {234, 88, 12}, {194, 65, 12}};
+    static const char LABS[4] = {'L', 'A', 'B', 'S'};
+    static const char *const LV[6][7] = {{" ", " ", " ", " ", " ", " ", " "},
+                                         {" ", "▄", "█", "█", "█", "▄", " "},
+                                         {" ", " ", "▀", "█", "▀", " ", " "},
+                                         {"┃", " ", " ", "█", " ", " ", "┃"},
+                                         {"┣", "━", "━", "╋", "━", "━", "┫"},
+                                         {"┃", " ", " ", "┃", " ", " ", "┃"}};
+    static const char LVc[6][8] = {"       ", " KKKKK ", "  KSK  ", "G  S  G", "GGGGGGG", "G  G  G"};
+    static const unsigned char Kc[3][3] = {{253, 224, 71}, {251, 191, 36}, {234, 88, 12}};
+    const int on = colour_on();
+    char title[96], who[160];
+    snprintf(title, sizeof(title), "AIGearbox %s", AG_CLI_VERSION);
+    snprintf(who, sizeof(who), "by %s, AI Laboratories", AG_AUTHOR);
+    const char *lines[3] = {"Multimodal inference engine", who, AG_SITE};
+    size_t w = strlen(title) + 2;
+    for (int i = 0; i < 3; i++) if (strlen(lines[i]) > w) w = strlen(lines[i]);
+    w += 4;
     printf("\n");
-    for (int row = 0; row < 4; row++) {
+    for (int r = 0; r < 6; r++) {
         printf("  ");
-        for (size_t k = 0; k < sizeof(ai) / sizeof(*ai); k++) printf("%s", ai[k][row]);
+        fg(on, Ac[r][0], Ac[r][1], Ac[r][2]), printf("%s", A[r]), reset(on);
+        printf(" ");
+        fg(on, Ic[r][0], Ic[r][1], Ic[r][2]), printf("███"), reset(on);
+        printf("  ");
+        bg(on, 2, 132, 199);
+        if (on) printf("\x1b[1;38;2;255;255;255m");
+        if (on) printf(r >= 1 && r <= 4 ? "   %c   " : "       ", r >= 1 && r <= 4 ? LABS[r - 1] : ' ');
+        else if (r == 0 || r == 5) printf("%s", r == 0 ? "\u250f\u2501\u2501\u2501\u2501\u2501\u2513" : "\u2517\u2501\u2501\u2501\u2501\u2501\u251b");
+        else printf("\u2503  %c  \u2503", LABS[r - 1]);
+        reset(on);
+        printf("   ");
+        for (int c = 0; c < 7; c++) {
+            const char k = LVc[r][c];
+            if (k == 'K') fg(on, Kc[r][0], Kc[r][1], Kc[r][2]);
+            else if (k == 'S') fg(on, 156, 163, 175);
+            else if (k == 'G') fg(on, 14, 165, 233);
+            printf("%s", LV[r][c]);
+            if (k != ' ') reset(on);
+        }
+        if (on) printf("\x1b[1;38;2;255;255;255m");
+        printf("  %-8s", r == 2 ? "AI" : r == 3 ? "Gearbox" : "");
+        reset(on);
+        printf("  ");
+        if (on) printf("\x1b[38;5;240m");
+        if (r == 0 || r == 5) {
+            printf(r == 0 ? "╭" : "╰");
+            for (size_t k = 0; k < w; k++) printf("─");
+            printf(r == 0 ? "╮" : "╯");
+        } else {
+            printf("│ ");
+            reset(on);
+            if (r == 1) {
+                fg(on, 217, 119, 72), printf("✻"), reset(on);
+                if (on) printf("\x1b[1m");
+                printf(" %s", title);
+                reset(on);
+                for (size_t k = strlen(title) + 2; k < w - 1; k++) printf(" ");
+            } else {
+                if (on) printf("\x1b[38;5;250m");
+                printf("  %s", lines[r - 2]);
+                reset(on);
+                for (size_t k = strlen(lines[r - 2]) + 2; k < w - 1; k++) printf(" ");
+            }
+            if (on) printf("\x1b[38;5;240m");
+            printf("│");
+        }
+        reset(on);
         printf("\n");
     }
-    for (int row = 0; row < 4; row++) {
-        printf("  ");
-        for (size_t k = 0; k < sizeof(word) / sizeof(*word); k++) printf("%s", word[k][row]);
-        printf("\n");
-    }
-    printf("\n  AIGearbox %s, the engine for your own models\n  by %s, AI Laboratories, %s\n\n", AG_CLI_VERSION, AG_AUTHOR, AG_SITE);
+    printf("\n");
 }
 
 static void page_capabilities(void) {
