@@ -126,7 +126,10 @@ the cache of the conversation at 8 bits (the default), tokens a second:
 | Qwen 3.5 9B | 1,850 | 54 | 1,597 | 46 |
 | Gemma 4 12B | 1,204 | 37 | 925 | 33 |
 | SenseNova-Loop 9B | 1,015 | 33 | 884 | 27 |
-| Qwen 4 35B-A3B (experts in memory) | | 38 to 40, 48 to 57 with its MTP guesses on structured answers | | |
+| Qwen 4 35B-A3B (experts in memory) | 761 | 35 | 1,009 | 36 |
+
+Qwen 4 35B-A3B keeps 9.0 GB on the card and the experts of 26 of its layers (11.5 GB) in the computer's memory. With its MTP
+guesses it writes 48 to 57 tokens a second on structured answers (JSON, code), against 38 to 40 without.
 
 ## Requirements
 
