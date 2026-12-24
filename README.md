@@ -59,6 +59,29 @@ llama.cpp b12826, vision towers bit for bit, speech synthesis sample for sample,
 - **Operations**: self-healing workers (a crashed worker restarts and its requests re-run with identical output), a live view of
   every request, a licence gate per model, a built-in agent, and a console with a help page for every command
 
+### Memory-safe loading: no out-of-memory at load or mid-request
+
+Out-of-memory failures are the most common way local inference breaks. Ollama splits a model that does not fit onto the CPU,
+or fails with an out-of-memory error once loading has begun; vLLM fails at start-up when the KV cache cannot hold the context it
+was configured for. AIGearbox admits a model only when it fits, places it across GPU, RAM and NVMe according to its architecture,
+and states the arithmetic when it does not fit:
+
+- **Placement computed from the architecture**, tensor by tensor, before a byte is loaded: the weights of each layer, the expert
+  weights of each layer for mixtures of experts, the KV cache by attention type (full, sliding window, linear or recurrent
+  state), the vision and audio towers, and the measured working memory of the largest forward pass, against the GPU's free
+  memory with 256 MiB and 5% of the card always kept free.
+- **Three placements**, never an automatic spill: GPU only; GPU and pinned host RAM (the experts of the first layers first);
+  GPU, RAM and NVMe (experts read from the model file on an NVMe drive). The engine detects the drive itself and refuses NVMe
+  placement on any other storage.
+- **Checked before download**: the same computation runs on the GGUF header, read with ranged requests
+  (`aigearbox check`, `POST /aigearbox/check`), and `aigearbox suggest` lists only the models that fit the machine.
+- **Sized before first use**: a fit test reads a whole context and writes at its end, and keeps the largest context the machine
+  reads within three minutes and writes at 10 tokens/s or more.
+- **A refusal states the arithmetic**, for example: *the model needs 10.14 GiB on the card (its weights 4.75, its state for 1 slot
+  of 139,264 tokens 4.66, the working memory of its largest pass 0.73) and the card has 11.52 GiB free, 2.61 of it kept.*
+- **Under Mosaic**, the room each resident model holds, and the memory it will still claim at its next job, are counted before a
+  swap; a job that fails for room is retried once with 1 GiB more.
+
 ## Modalities
 
 | Modality | Models | Endpoint |
